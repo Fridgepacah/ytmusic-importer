@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
+POSIX = os.name == "posix"      # Unix file permissions only exist on Linux and macOS
 sys.path.insert(0, str(ROOT))
 
 import keyring  # noqa: E402
@@ -299,11 +300,29 @@ class SongsTests(unittest.TestCase):
             self.assertEqual(v, v.lower())
         self.assertEqual(C.label(C.NOT_FOUND), "Not found")
 
+    @unittest.skipUnless(POSIX, "Unix permissions")
     def test_atomic_write_mode(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "secret.txt"
             songs.atomic_write_text(p, "x", mode=0o600)
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
+            # Without a mode: the umask read at start-up, never changed while running
+            before = os.umask(0o022)
+            os.umask(before)
+            q = Path(d) / "plain.txt"
+            songs.atomic_write_text(q, "x")
+            self.assertEqual(stat.S_IMODE(q.stat().st_mode), 0o666 & ~songs._UMASK)
+            self.assertEqual(os.umask(before), before)
+
+    def test_csv_formulas_are_neutralised(self):
+        self.assertEqual(songs.csv_safe("=HYPERLINK(1)"), "'=HYPERLINK(1)")
+        self.assertEqual(songs.csv_safe("@SUM"), "'@SUM")
+        self.assertEqual(songs.csv_safe("'Til I Collapse"), "'Til I Collapse")
+        self.assertEqual(songs.csv_safe(250), "250")
+        # A guarded cell reads back as the original title
+        text = "Artist,Title\n'=Evil,'-ism\nEminem,'Til I Collapse\n"
+        got = [(s["artist"], s["title"]) for s in songs.parse_songs(text, "x.csv", log=quiet)]
+        self.assertEqual(got, [("=Evil", "-ism"), ("Eminem", "'Til I Collapse")])
 
 
 class ProjectTests(unittest.TestCase):
@@ -384,8 +403,9 @@ class CredentialTests(unittest.TestCase):
             credentials.save({"cookie": COOKIE}, passphrase="short")
         self.assertEqual(credentials.save({"cookie": COOKIE}, passphrase="correct horse battery"), "file")
         path = credentials.enc_path()
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        if POSIX:
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
         self.assertNotIn(b"secret-sid", path.read_bytes())
         self.assertEqual(credentials.stored_in(), "file")
         with self.assertRaises(credentials.Locked):
@@ -398,6 +418,11 @@ class CredentialTests(unittest.TestCase):
         doc["data"] = doc["data"][:-6] + ("A" if doc["data"][-6] != "A" else "B") + doc["data"][-5:]
         path.write_text(json.dumps(doc))
         with self.assertRaises(credentials.Locked):
+            credentials.load("correct horse battery")
+        # absurd key derivation settings are refused instead of hanging
+        doc["n"] = 2 ** 40
+        path.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(credentials.CredentialError, "damaged"):
             credentials.load("correct horse battery")
         self.assertEqual(credentials.delete(), ["file"])
         self.assertFalse(path.exists())
@@ -631,7 +656,8 @@ class CliTests(unittest.TestCase):
             self.assertEqual(credentials.stored_in(), "browser")
             self.assertFalse(any(v for v in keyring.get_keyring().data.values()))
             self.assertNotIn("secret", credentials.browser_path().read_text())
-            self.assertEqual(stat.S_IMODE(credentials.browser_path().stat().st_mode), 0o600)
+            if POSIX:
+                self.assertEqual(stat.S_IMODE(credentials.browser_path().stat().st_mode), 0o600)
             self.assertEqual(credentials.load()["cookie"], COOKIE)
             code, out = self.run_cli("account")
             self.assertIn("Firefox", out)
@@ -691,6 +717,12 @@ class ConvertTests(unittest.TestCase):
         got = songs.load_songs(d / "Road trip.csv", log=quiet)
         self.assertEqual([(s["artist"], s["title"]) for s in got],
                          [("Queen", "Bohemian Rhapsody - Remastered 2011"), ("Massive Attack", "Teardrop")])
+        # Titles that look like spreadsheet formulas are neutralised, and read back unchanged
+        evil = convert.Playlist("Evil", [("=cmd|' /C calc'!A0", "Song", "")])
+        path = convert.write_lists([evil], d)[0]
+        self.assertIn("'=cmd", path.read_text(encoding="utf-8"))
+        self.assertEqual(songs.load_songs(path, log=quiet)[0]["artist"], "=cmd|' /C calc'!A0")
+        path.unlink()
         # Converting again reuses identical files instead of making copies
         again = convert.write_lists(lists, d)
         self.assertEqual(sorted(again), sorted(written))
@@ -844,6 +876,16 @@ class ServerTests(unittest.TestCase):
             return r.status, json.loads(raw), hdrs
         except ValueError:
             return r.status, raw, hdrs
+
+    def test_refused_requests_are_not_read(self):
+        import socket
+        # Claims a 30 MB body but sends none: if the server tried to read it, it would hang
+        for extra in ("", f"Cookie: {self.cookie}\r\nOrigin: https://evil.example\r\n"):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+                sock.sendall((f"POST /api/list HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n{extra}"
+                              "Content-Type: text/plain\r\nContent-Length: 30000000\r\n\r\n").encode())
+                status = sock.recv(64).split(b" ")[1]
+            self.assertIn(status, (b"401", b"403"))
 
     def test_access_control(self):
         self.assertEqual(self.req("GET", "/api/state", cookie=False)[0], 401)

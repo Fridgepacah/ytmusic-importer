@@ -15,7 +15,7 @@ from typing import Callable
 from .constants import (ERROR, MANUAL, MAX_ALTERNATIVES, NOT_FOUND, PENDING,
                         RESULTS_FILE, SAVE_INTERVAL, SKIPPED, STATE_FILE, watch_url)
 from .matching import classify_score
-from .songs import atomic_write_text
+from .songs import atomic_write_text, csv_safe
 
 STATE_VERSION = 3
 
@@ -111,7 +111,7 @@ class Project:
             buf = io.StringIO()
             writer = csv.DictWriter(buf, fieldnames=CSV_FIELDS)
             writer.writeheader()
-            writer.writerows(rows)
+            writer.writerows({k: csv_safe(v) for k, v in row.items()} for row in rows)
             atomic_write_text(self.results_path, buf.getvalue())
 
             self._last_save = time.monotonic()

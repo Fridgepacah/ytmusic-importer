@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ytmusic-importer"
+dynamic = ["version"]
+description = "Turn a song list (text, Markdown, CSV, M3U, a Spotify data export…) into a YouTube Music playlist, with a local web interface for reviewing matches."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Fridgepacah" }]
+keywords = ["youtube-music", "playlist", "spotify", "music", "import"]
+classifiers = [
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio",
+]
+dependencies = [
+    "ytmusicapi>=1.10",
+    "keyring>=25",
+    "cryptography>=42",
+    "yt-dlp>=2025.1",
+    "secretstorage>=3.3; sys_platform == 'linux'",
+]
+
+[project.urls]
+Homepage = "https://github.com/Fridgepacah/ytmusic-importer"
+Issues = "https://github.com/Fridgepacah/ytmusic-importer/issues"
+
+[project.scripts]
+ytmusic-import = "ytmi.cli:main"
+
+[tool.setuptools]
+packages = ["ytmi"]
+
+[tool.setuptools.package-data]
+ytmi = ["static/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "ytmi.__version__" }

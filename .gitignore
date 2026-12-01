@@ -74,6 +74,9 @@ Thumbs.db
 /*.text
 /*.md
 !/README.md
+!/SECURITY.md
+!/CONTRIBUTING.md
+!/CHANGELOG.md
 /*.markdown
 /*.tsv
 /*.m3u

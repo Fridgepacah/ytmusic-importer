@@ -1,0 +1,63 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+# The tests only read the code: no secrets, no write access
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the run that is still going
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ${{ matrix.os }} · Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      # Every supported Python on Linux; the oldest and newest on Windows, the
+      # newest on macOS. (Private repositories pay 2x for Windows and 10x for
+      # macOS minutes; on a public repository all of them could run for free.)
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.10" }
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.10" }
+          - { os: windows-latest, python: "3.14" }
+          - { os: macos-latest, python: "3.14" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install
+        run: python -m pip install -r requirements.txt pyflakes
+      - name: Lint
+        run: python -m pyflakes ytmi tests ytmusic_import.py
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+
+  package:
+    name: Install as a package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Install
+        run: python -m pip install .
+      - name: Run the installed command
+        run: |
+          ytmusic-import --version
+          ytmusic-import --help
+          python -c "import importlib.resources as r; assert (r.files('ytmi') / 'static' / 'index.html').is_file()"

@@ -43,7 +43,7 @@ from . import constants as C
 from . import credentials
 from .cli import export_links
 from .credentials import CredentialError, Locked
-from .importer import AuthError, Importer, StopRequested, find_accounts
+from .importer import AuthError, Importer, StopRequested, find_accounts, redact, short
 from .matching import parse_playlist_id, parse_video_id
 from .project import Project, new_record
 from .songs import (MAX_FILE_SIZE, SONG_FILE_TYPES, SongFile, atomic_write_bytes,
@@ -950,24 +950,35 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch("POST")
 
+    def _refuse(self, send) -> None:
+        """Answers without reading the body: the connection is closed afterwards."""
+        self.close_connection = True
+        try:
+            send()
+        except (BrokenPipeError, ConnectionResetError):
+            pass                     # the other side already gave up
+
     def _dispatch(self, method: str):
-        self._read_body()
+        # Every check comes before the body is read, so a request from another
+        # website can't make the importer load megabytes it will then refuse.
         if not self._host_ok():
-            return self._send(403, b"Forbidden", "text/plain")
+            return self._refuse(lambda: self._send(403, b"Forbidden", "text/plain"))
         url = urlparse(self.path)
         path, query = url.path, parse_qs(url.query)
 
         if method == "GET" and path in STATIC_FILES:
+            self._read_body()
             return self._static(path, query)
         if not path.startswith("/api/"):
-            return self._send(404, b"Not found", "text/plain")
+            return self._refuse(lambda: self._send(404, b"Not found", "text/plain"))
         if not self._session_ok():
-            return self.json({"error": "unauthorized",
-                              "message": "Session expired: open the newest link printed "
-                                         "in the terminal."}, 401)
+            return self._refuse(lambda: self.json({
+                "error": "unauthorized",
+                "message": "Session expired: open the newest link printed in the terminal."}, 401))
         if not self._same_origin() or (method != "GET"
                                        and self.headers.get("X-Requested-With") != "ytmi"):
-            return self.json({"error": "forbidden", "message": "Request refused."}, 403)
+            return self._refuse(lambda: self.json({"error": "forbidden", "message": "Request refused."}, 403))
+        self._read_body()
 
         try:
             if path == "/api/events" and method == "GET":
@@ -979,8 +990,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:
-            traceback.print_exc()
-            self.json({"error": "internal", "message": str(e)}, 500)
+            print(redact(traceback.format_exc()), flush=True)
+            self.json({"error": "internal", "message": short(str(e))}, 500)
 
     def _static(self, path: str, query: dict):
         name, ctype = STATIC_FILES[path]
@@ -996,8 +1007,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, b"This link was already used. Use the newest link "
                                        b"printed in the terminal.", "text/plain; charset=utf-8")
             if not self._session_ok():
-                return self._send(401, b"Open the link printed in the terminal "
-                                       b"(python ytmusic_import.py gui).", "text/plain; charset=utf-8")
+                return self._send(401, f"Open the link printed in the terminal "
+                                       f"({C.command()} gui).".encode(), "text/plain; charset=utf-8")
             extra = {"Content-Security-Policy": CSP}
         else:
             extra = None

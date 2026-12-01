@@ -26,7 +26,18 @@ It searches every song on YouTube Music, scores how well each result matches, ad
 
 ## 1. Install
 
-You need **Python 3.10+** and a web browser.
+You need **Python 3.10+** and a web browser. There are two ways to install it.
+
+**As a command (simplest).** With [pipx](https://pipx.pypa.io), which keeps it in its own environment:
+
+```bash
+pipx install git+https://github.com/Fridgepacah/ytmusic-importer.git
+ytmusic-import --version
+```
+
+You then type `ytmusic-import` instead of `python ytmusic_import.py` in every example of this README, from any folder. To update: `pipx upgrade ytmusic-importer`.
+
+**From a clone** (to read or change the code):
 
 ```bash
 git clone https://github.com/Fridgepacah/ytmusic-importer.git
@@ -36,7 +47,7 @@ source .venv/bin/activate          # fish: source .venv/bin/activate.fish
 pip install -r requirements.txt
 ```
 
-`requirements.txt` installs:
+Both install the same packages:
 
 | Package | Why |
 |---|---|
@@ -152,12 +163,13 @@ The YouTube cookie is as powerful as your Google login inside that browser sessi
 | **Never next to your lists** | No `browser.json` sits next to your lists, so it can't end up in a backup, a zip or a git commit by accident. Saving to one store deletes any copy in the other, and plain-text files are overwritten before being deleted. |
 | **Memory only while running** | The interface loads the sign-in into the importer's memory. It is **never sent to the web page**, and secrets are scrubbed from logs and error messages. |
 | **Local interface locked down** | See below. |
+| **Spreadsheet-safe files** | Text from YouTube or Spotify that looks like a spreadsheet formula (starting with `=`, `+`, `-` or `@`) gets an apostrophe in front of it in the CSV files the importer writes, so opening them can't run anything. |
 
 **How the local interface is locked down:**
 
 - It listens on `127.0.0.1` only and checks the `Host` header, which blocks DNS rebinding.
 - It opens with a **single-use link**. The token is exchanged for an `HttpOnly`, `SameSite=Strict` session cookie, and a new single-use link is printed for any other browser.
-- Every request that changes something must come from the page itself: the `Origin`, `Sec-Fetch-Site` and a custom header are all checked.
+- Every request that changes something must come from the page itself: the `Origin`, `Sec-Fetch-Site` and a custom header are all checked, before the request body is even read.
 - Pages are served with a strict Content-Security-Policy (no inline scripts, no framing), `X-Frame-Options: DENY` and `no-referrer`.
 
 ### Why not "Sign in with Google" (OAuth)?
@@ -165,6 +177,8 @@ The YouTube cookie is as powerful as your Google login inside that browser sessi
 ytmusicapi does support OAuth. However, it requires **you to create your own Google Cloud project**, enable the YouTube Data API, configure a consent screen and create an OAuth client. You then have to keep the client secret and the refresh token safe as well. YouTube Music has also restricted OAuth clients at times.
 
 That is more work, and more secrets to protect, for no real security gain in a personal tool. Reading the browser's own sign-in is simpler and stores nothing at all.
+
+Found a security problem? Please report it privately: see [`SECURITY.md`](SECURITY.md).
 
 ---
 
@@ -497,7 +511,8 @@ Delete the list's `.ytmusic` folder, or copy the list to a new file name.
 ## 10. Project layout and development
 
 ```
-ytmusic_import.py        entry point
+ytmusic_import.py        entry point when run from a clone (installed: the ytmusic-import command)
+pyproject.toml           package definition (pipx / pip install)
 ytmi/cli.py              command line, terminal review, login/logout/account
 ytmi/credentials.py      the sign-in: browser choice, keychain or encrypted file
 ytmi/browsers.py         reading the YouTube cookies from a browser (via yt-dlp)
@@ -510,6 +525,7 @@ ytmi/constants.py        thresholds, delays, file names, verdicts, junk words
 ytmi/server.py           local web server: JSON API + live updates (Server-Sent Events)
 ytmi/static/             the interface: index.html, app.css, app.js (no build step)
 tests/                   tests with a fake YouTube Music, an in-memory keychain and a made-up browser profile
+.github/workflows/       runs the tests on GitHub on every push (Linux, Windows, macOS)
 ```
 
 Run the tests. They need no network or account, and they never touch your real keychain, browsers or config folder:
@@ -517,6 +533,8 @@ Run the tests. They need no network or account, and they never touch your real k
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+GitHub runs the same tests, plus a check that the package installs, on every push and pull request (the *Actions* tab).
 
 `tests/data/golden_scores.json` holds 400 scores recorded from the previous version, so any change to the matching shows up as a failing test.
 

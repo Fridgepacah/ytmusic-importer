@@ -42,6 +42,8 @@ import sys
 import zlib
 from pathlib import Path
 
+from . import constants as C
+
 SERVICE = "ytmusic-import"
 ACCOUNT = "youtube-music"
 CHUNK = 1000            # keychain entries are split: Windows limits secrets to ~2.5 KB
@@ -290,6 +292,10 @@ def _file_load(passphrase: str | None) -> dict | None:
         doc = json.loads(path.read_text(encoding="utf-8"))
         salt, nonce, ct = (base64.b64decode(doc[k]) for k in ("salt", "nonce", "data"))
         params = {k: int(doc[k]) for k in ("n", "r", "p")}
+        # Never trust the cost settings blindly: absurd values would hang or exhaust memory
+        if not (2 ** 14 <= params["n"] <= 2 ** 20 and params["n"] & (params["n"] - 1) == 0
+                and 1 <= params["r"] <= 16 and 1 <= params["p"] <= 4):
+            raise ValueError("unexpected key derivation settings")
     except Exception as e:
         raise CredentialError(f"{path} is damaged: sign in again.") from e
     try:
@@ -377,7 +383,7 @@ def load(passphrase: str | None = None) -> dict:
     if headers is None:
         headers = _file_load(passphrase)
     if headers is None:
-        raise CredentialError("Not signed in. Run 'python ytmusic_import.py login' "
+        raise CredentialError(f"Not signed in. Run '{C.command()} login' "
                               "or use 'Sign in' in the interface.")
     return full_headers(minimize(headers))
 

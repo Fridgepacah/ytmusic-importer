@@ -66,7 +66,7 @@ def print_review_list(project: Project, songs: list[dict] | None = None) -> None
                 print(f"    {watch_url(m['video_id'])}")
     if records:
         print()
-        print("Tip: run 'python ytmusic_import.py review' to fix them one by one "
+        print(f"Tip: run '{C.command()} review' to fix them one by one "
               "(or use the web interface).")
 
 
@@ -412,7 +412,7 @@ def cmd_account(args) -> int:
     print(f"Sign-in:           {credentials.describe(where)}")
     print(f"System keychain:   {'available' if credentials.keychain_available() else 'not available'}")
     if not where:
-        print("Run 'python ytmusic_import.py login' to sign in.")
+        print(f"Run '{C.command()} login' to sign in.")
         return 1
     try:
         Importer(None, load_auth()).connect(verify=True)
@@ -485,7 +485,7 @@ def cmd_convert(args) -> int:
     for path in written:
         print(f"  {path}")
     if written:
-        print(f"\nNext: python ytmusic_import.py \"{written[0]}\"")
+        print(f"\nNext: {C.command()} \"{written[0]}\"")
     return 0
 
 
@@ -531,10 +531,12 @@ def build_parser() -> argparse.ArgumentParser:
                           help="also add matches marked review")
 
     parser = argparse.ArgumentParser(
-        prog="ytmusic_import.py",
+        prog=C.command(),
         description="Turn a song list into a YouTube Music playlist.",
         epilog="Run without a command (or with just a song list) to open the web interface. "
                "'<command> --help' shows the options of a command.")
+    from . import __version__
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="command")
 
     gui = sub.add_parser("gui", parents=[project], help="open the web interface (default)")
@@ -708,7 +710,7 @@ def main(argv: list[str] | None = None) -> int:
         project.save()
         print()
         print(f"Your YouTube Music sign-in stopped working: {e}")
-        print("Progress is saved. Sign in again (python ytmusic_import.py login), "
+        print(f"Progress is saved. Sign in again ({C.command()} login), "
               "then run the same command to continue.")
         return 1
     except RuntimeError as e:

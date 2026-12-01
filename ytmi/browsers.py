@@ -90,7 +90,8 @@ def read_cookie_header(browser: str, profile: str | None = None) -> str:
     try:
         jar = extract_cookies_from_browser(browser, profile or None, logger)
     except Exception as e:
-        raise CredentialError(f"Could not read the cookies of {label(browser)}: {e}") from e
+        from .importer import short
+        raise CredentialError(f"Could not read the cookies of {label(browser)}: {short(str(e))}") from e
     request = urllib.request.Request(YT_URL)
     jar.add_cookie_header(request)
     jar.clear()                       # keep nothing but the YouTube cookies

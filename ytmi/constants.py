@@ -72,3 +72,15 @@ def watch_url(video_id: str) -> str:
 
 def playlist_url(playlist_id: str) -> str:
     return f"https://music.youtube.com/playlist?list={playlist_id}"
+
+
+def command() -> str:
+    """How to start the importer, as the user did: for the hints in messages."""
+    import os
+    import sys
+    name = os.path.basename(sys.argv[0] if sys.argv and sys.argv[0] else "")
+    if name.endswith(".py") and name != "__main__.py":
+        return f"python {name}"
+    if name in ("__main__.py", "-m", "-c", ""):
+        return "python -m ytmi"
+    return name.removesuffix(".exe")         # the installed ytmusic-import command

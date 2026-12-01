@@ -25,10 +25,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote_plus
 
-from .songs import atomic_write_text, unique_path
+from .songs import atomic_write_text, csv_safe, unique_path
 
 MAX_EXPORT_SIZE = 25 * 1024 * 1024        # the zip, or a single JSON file
 MAX_MEMBER_SIZE = 50 * 1024 * 1024        # one JSON file inside the zip, unpacked
+MAX_TOTAL_SIZE = 200 * 1024 * 1024        # all of them together
 LIKED_SONGS = "Liked songs"
 
 _TITLE_KEYS = ("trackName", "track", "title", "name", "songName")
@@ -171,6 +172,8 @@ def _read_zip(data: bytes) -> list[Playlist]:
                                for m in archive.infolist()):
             raise ExportError("This export only has your listening history. Request the "
                               "\"Account data\" package from Spotify: it has your playlists.")
+        if sum(m.file_size for m in members) > MAX_TOTAL_SIZE:
+            raise ExportError("That zip is too large for a Spotify account data export.")
         for m in sorted(members, key=lambda m: _natural(m.filename)):
             if m.file_size > MAX_MEMBER_SIZE:
                 raise ExportError(f"{Path(m.filename).name} is too large.")
@@ -222,7 +225,7 @@ def to_csv(playlist: Playlist) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(["Artist", "Title", "Album"])
-    writer.writerows(playlist.tracks)
+    writer.writerows([csv_safe(c) for c in row] for row in playlist.tracks)
     return out.getvalue()
 
 

@@ -41,6 +41,16 @@ def quiet_log(msg: str = "", level: str = "info") -> None:
     pass
 
 
+def _read_umask() -> int:
+    mask = os.umask(0o022)
+    os.umask(mask)
+    return mask
+
+
+# Read once while the program starts: changing the umask later, even briefly,
+# would affect files and folders that other threads create at that moment.
+_UMASK = _read_umask()
+
 # Extension -> what people call it
 SONG_FILE_TYPES = {
     ".txt": "text", ".text": "text", ".md": "Markdown", ".markdown": "Markdown",
@@ -212,6 +222,20 @@ def _table_delimiter(text: str, ext: str) -> str | None:
     return None
 
 
+def _unguard(cell: str) -> str:
+    """Removes the apostrophe that csv_safe() adds in front of =, +, - and @."""
+    return cell[1:] if len(cell) > 1 and cell[0] == "'" and cell[1] in "=+-@" else cell
+
+
+def csv_safe(value) -> str:
+    """
+    A spreadsheet cell that can't run as a formula: text from YouTube or
+    Spotify starting with =, +, - or @ gets an apostrophe in front of it.
+    """
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
 def _parse_table(text: str, delimiter: str, out: _Collector) -> None:
     rows = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     header = next(rows, [])
@@ -225,7 +249,8 @@ def _parse_table(text: str, delimiter: str, out: _Collector) -> None:
     for line_no, row in enumerate(rows, 2):
         if not any(cell.strip() for cell in row):
             continue
-        out.push(line_no, row[t] if t < len(row) else "", row[a] if a < len(row) else "")
+        out.push(line_no, _unguard(row[t]) if t < len(row) else "",
+                 _unguard(row[a]) if a < len(row) else "")
 
 
 def _clean_md(text: str) -> str:
@@ -489,9 +514,7 @@ def atomic_write_bytes(path: Path, data: bytes, mode: int | None = None) -> None
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         if mode is None:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = 0o666 & ~umask
+            mode = 0o666 & ~_UMASK
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:

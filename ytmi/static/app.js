@@ -232,7 +232,7 @@ function rowHtml(r, i) {
   return `<div class="${cls.join(" ")}" data-i="${i}" style="--vc:${verdictColor(r.verdict)}">` +
     `<span class="num c-line">${Number(r.line) || ""}</span><span class="c-artist">${esc(r.artist)}</span><span class="c-title">${esc(r.title)}</span>` +
     `<span><span class="badge" style="--vc:${verdictColor(r.verdict)}" title="${esc(VERDICT_HELP[r.verdict])}">${esc(label(r.verdict))}</span></span>` +
-    `<span class="num c-score">${r.score ?? ""}</span><span class="c-match">${match}</span><span class="c-added">${r.added ? "✓" : ""}</span></div>`;
+    `<span class="num c-score">${esc(r.score ?? "")}</span><span class="c-match">${match}</span><span class="c-added">${r.added ? "✓" : ""}</span></div>`;
 }
 
 function renderTable(force) {
@@ -709,7 +709,7 @@ async function openSpotify(file) {
   try {
     const d = await api("/api/convert/preview", { name: file.name, data: await fileBase64(file) });
     $("#spList").innerHTML = d.playlists.map((p, i) =>
-      `<label><input type="checkbox" data-i="${i}" data-songs="${p.songs}" ${p.songs ? "checked" : "disabled"}>` +
+      `<label><input type="checkbox" data-i="${i}" data-songs="${Number(p.songs) || 0}" ${p.songs ? "checked" : "disabled"}>` +
       `<span>${esc(p.name)}</span><span class="n">${plural(p.songs, "song")}${p.skipped ? ` · ${p.skipped} left out` : ""}</span></label>`).join("");
     $("#spHow").hidden = true; $("#spPick").hidden = false; $("#spSave").hidden = false;
     $("#spOpen").textContent = "Choose another file…";
@@ -951,7 +951,7 @@ if (location.protocol === "file:") {
   box.className = "standalone";
   box.innerHTML = "<h2>This page is the importer's interface</h2>" +
     "<p>It only works when the importer serves it. Start it with:</p>" +
-    "<pre>python ytmusic_import.py</pre><p>and open the link it prints.</p>";
+    "<pre>ytmusic-import</pre><p>(or <code>python ytmusic_import.py</code> in the project folder) and open the link it prints.</p>";
   resizeObserver.disconnect();
   document.body.replaceChildren(box);
 } else {
