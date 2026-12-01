@@ -116,6 +116,7 @@ class Importer:
         self._halt = threading.Event()      # fatal error in another thread
         self._local = threading.local()
         self._auth_gen = 0                  # bumped by set_auth(): threads rebuild their client
+        self.shared = None                  # one client for every thread (callers serialize)
         self.limiter = RateLimiter(C.REQUEST_INTERVAL if interval is None else interval, self.sleep)
         self.account: dict = {}
 
@@ -153,6 +154,8 @@ class Importer:
 
     def client(self):
         """One YTMusic client per thread (a requests.Session is not thread-safe)."""
+        if self.shared is not None:
+            return self.shared
         yt = getattr(self._local, "yt", None)
         if yt is None or getattr(self._local, "gen", -1) != self._auth_gen:
             yt = self._local.yt = self._new_client()

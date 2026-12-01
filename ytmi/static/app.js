@@ -39,7 +39,14 @@ async function api(path, body) {
     method: "POST", body: JSON.stringify(body),
     headers: { "Content-Type": "application/json", "X-Requested-With": "ytmi" },
   };
-  const r = await fetch(path, opts);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 90000);
+  let r;
+  try { r = await fetch(path, Object.assign(opts, { signal: ctrl.signal })); }
+  catch (e) {
+    throw new Error(e.name === "AbortError" ? "The importer did not answer in time. Try again."
+                                            : "Can't reach the importer: is it still running?");
+  } finally { clearTimeout(timer); }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     const e = new Error(d.message || r.statusText);
@@ -163,30 +170,31 @@ function renderSide() {
 // =====================================================================
 // Counters + filter
 // =====================================================================
+// Group filters use names that no verdict uses ("review" is also a verdict)
 const FILTERS = {
   all: () => true,
-  review: r => NEEDS_REVIEW.has(r.verdict) && !r.added,
+  doubtful: r => NEEDS_REVIEW.has(r.verdict) && !r.added,
   ready: r => ADDABLE.has(r.verdict) && !r.added,
   added: r => r.added,
 };
 VERDICTS.forEach(v => FILTERS[v] = r => r.verdict === v);
 
 function renderChips() {
-  const c = { all: S.rows.length, review: 0, ready: 0, added: 0 };
+  const c = { all: S.rows.length, doubtful: 0, ready: 0, added: 0 };
   VERDICTS.forEach(v => c[v] = 0);
   for (const r of S.rows) {
     c[r.verdict]++;
     if (r.added) c.added++;
-    else if (NEEDS_REVIEW.has(r.verdict)) c.review++;
+    else if (NEEDS_REVIEW.has(r.verdict)) c.doubtful++;
     else if (ADDABLE.has(r.verdict)) c.ready++;
   }
   const chip = (f, text, dot) => (f === "all" || c[f] || S.filter === f)
     ? `<button class="chip ${S.filter === f ? "on" : ""}" data-f="${f}" title="${esc(dot ? VERDICT_HELP[f] : "")}">` +
       `${dot ? `<span class="dot" style="background:${verdictColor(f)}"></span>` : ""}${esc(text)} <b>${c[f]}</b></button>`
     : "";
-  $("#chips").innerHTML = chip("all", "All") + chip("review", "Needs review") + chip("ready", "Ready") +
+  $("#chips").innerHTML = chip("all", "All") + chip("doubtful", "Needs review") + chip("ready", "Ready") +
     chip("added", "In playlist") + `<span style="width:8px"></span>` + VERDICTS.map(v => chip(v, label(v), true)).join("");
-  $("#reviewBtn").disabled = !c.review;
+  $("#reviewBtn").disabled = !c.doubtful;
 }
 
 function computeView() {
@@ -251,10 +259,10 @@ function renderEmpty() {
   if (S.rows.length === 0) {
     const s1 = !!(S.list.exists && S.rows.length > 0), s2 = !!(S.account && S.account.signed_in);
     const list = S.list.exists && !S.rows.length
-      ? `${esc(S.list.name)} has no songs in a format the importer understands yet.` : "Text, Markdown, CSV, M3U or XSPF: or drop a file onto the window.";
+      ? `${esc(S.list.name)} has no songs in a format the importer understands yet.` : "Text, Markdown, CSV, M3U or XSPF, or your Spotify data export. You can also drop a file onto the window.";
     el.innerHTML = `<div class="box"><h2>Let's get started</h2><div class="muted">Three steps and your list becomes a playlist.</div>
       <div class="steps">
-        <div class="step ${s1 ? "done" : ""}"><span class="n">${s1 ? "✓" : 1}</span><span class="grow">Choose your song list<div class="faint small">${list}</div></span><button class="btn sm" data-act="file">Open a file…</button><button class="btn sm" data-act="list">Paste a list</button></div>
+        <div class="step ${s1 ? "done" : ""}"><span class="n">${s1 ? "✓" : 1}</span><span class="grow">Choose your song list<div class="faint small">${list}</div></span><button class="btn sm" data-act="file">Open a file…</button><button class="btn sm" data-act="spotify">From Spotify…</button><button class="btn sm" data-act="list">Paste a list</button></div>
         <div class="step ${s2 ? "done" : ""}"><span class="n">${s2 ? "✓" : 2}</span><span class="grow">Sign in to YouTube Music</span>${s2 ? "" : `<button class="btn sm" data-act="auth">Sign in</button>`}</div>
         <div class="step"><span class="n">3</span><span class="grow">Search, review the doubtful ones, add</span></div>
       </div></div>`;
@@ -318,6 +326,7 @@ $("#empty").addEventListener("click", e => {
   const b = e.target.closest("[data-act]"); if (!b) return;
   if (b.dataset.act === "list") openList();
   else if (b.dataset.act === "file") $("#fileInput").click();
+  else if (b.dataset.act === "spotify") openSpotify();
   else openSignIn();
 });
 
@@ -333,7 +342,13 @@ function ensureVisible(key) {
 // =====================================================================
 let detailSeq = 0;
 async function select(key, open) {
-  if (key !== S.sel) S.msg = null;
+  if (key !== S.sel) {
+    S.msg = null;
+    if (S.detail && S.detail.key !== key) {
+      S.detail = null; S.playing = null;
+      $("#dBody").innerHTML = `<div class="muted small">Loading…</div>`;
+    }
+  }
   S.sel = key;
   if (open) S.drawer = true;
   ensureVisible(key); renderTable(true);
@@ -396,6 +411,13 @@ function renderDrawer(msg) {
   const pc = $("#pClose"); if (pc) pc.onclick = () => play(S.playing);
 }
 function play(id) { S.playing = S.playing === id ? null : id; renderDrawer(); }
+$("#dBody").addEventListener("mouseleave", e => {
+  if (e.target.classList && e.target.classList.contains("player") &&
+      document.activeElement && document.activeElement.tagName === "IFRAME") {
+    document.activeElement.blur();
+    vp.focus({ preventScroll: true });
+  }
+}, true);
 
 $("#dBody").addEventListener("click", e => {
   const p = e.target.closest("[data-play]"), u = e.target.closest("[data-use]");
@@ -411,18 +433,22 @@ function neighbour(delta, key = S.sel) {
   const j = i + delta;
   return j >= 0 && j < S.view.length ? S.view[j].key : null;
 }
+let acting = false;
 async function act(action, extra, msg) {
-  const key = S.sel; if (!key) return;
+  const key = S.sel; if (!key || acting) return;      // one action at a time
+  acting = true;
   const next = neighbour(1);
   S.playing = null;
   try { await api("/api/action", Object.assign({ action, keys: [key] }, extra || {})); }
   catch (e) { return fail(e); }
+  finally { acting = false; }
   // the table updates through the live events; meanwhile move on
   if (next) select(next, true); else { toast("That was the last one.", "ok"); select(key, true); }
   if (msg) toast(msg, "ok", null, 1800);
 }
 function useCand(i) {
-  const c = S.detail && S.detail.alternatives[i];
+  if (!S.detail || S.detail.key !== S.sel) return;     // still loading this song
+  const c = S.detail.alternatives[i];
   if (c) act("choose", { candidate: c }, `Picked: ${c.title} — ${c.artist}`);
 }
 $("#dAccept").onclick = () => act("accept", null, "Accepted");
@@ -440,7 +466,8 @@ async function customSearch() {
     const res = await api("/api/search", { key, query: q });
     if (key !== S.sel) return;
     S.detail = await api("/api/song?key=" + encodeURIComponent(key));
-    renderDrawer(`${plural(res.results.length, "result")} for “${q}”`);
+    renderDrawer(`${plural(res.results.length, "result")} for “${q}”: press 1–9 to use one`);
+    if (document.activeElement === $("#dQuery")) $("#dQuery").blur();
   } catch (e) { fail(e); renderDrawer(""); }
   finally { $("#dSearch").disabled = false; }
 }
@@ -454,6 +481,7 @@ async function useLink() {
     const next = neighbour(1);
     const r = await api("/api/lookup", { key, link });
     $("#dLink").value = "";
+    $("#dLink").blur();
     toast(`Picked: ${r.candidate.title}`, "ok", null, 2000);
     select(next || key, true);
   } catch (e) { fail(e); }
@@ -463,7 +491,7 @@ $("#dLinkBtn").onclick = useLink;
 $("#dLink").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); useLink(); } });
 
 function reviewDoubts() {
-  S.filter = "review"; S.q = ""; $("#q").value = "";
+  S.filter = "doubtful"; S.q = ""; $("#q").value = "";
   computeView(); renderChips(); renderTable(true);
   if (!S.view.length) return toast("Nothing to review.");
   vp.scrollTop = 0; select(S.view[0].key, true);
@@ -647,15 +675,65 @@ $("#pNew").onclick = () => { closeModals(); openList(true); };
 $("#projBtn").onclick = openProject;
 
 // Open a file: the browser hands over its content, the importer saves it next to the current list
-async function uploadFile(f) {
-  if (!f) return;
-  if (f.size > 10 * 1024 * 1024) return toast("That file is too large for a song list.", "error");
+async function fileBase64(f) {
   const bytes = new Uint8Array(await f.arrayBuffer());
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  try { setState(await api("/api/upload", { name: f.name, data: btoa(bin) })); toast(`Loaded ${S.list.name}`, "ok"); }
+  return btoa(bin);
+}
+async function uploadFile(f) {
+  if (!f) return;
+  // A Spotify export dropped on the window goes to the Spotify dialog
+  if (/\.zip$/i.test(f.name) || /^(playlist\d*|yourlibrary)\.json$/i.test(f.name)) return openSpotify(f);
+  if (f.size > 10 * 1024 * 1024) return toast("That file is too large for a song list.", "error");
+  try { setState(await api("/api/upload", { name: f.name, data: await fileBase64(f) })); toast(`Loaded ${S.list.name}`, "ok"); }
   catch (err) { fail(err); }
 }
+
+// Song lists from a Spotify data export
+function spError(msg) { $("#spErr").textContent = msg || ""; $("#spErr").hidden = !msg; }
+function spCount() {
+  const boxes = [...document.querySelectorAll("#spList input")];
+  const on = boxes.filter(b => b.checked);
+  const songs = on.reduce((n, b) => n + +b.dataset.songs, 0);
+  $("#spCount").textContent = `${plural(on.length, "playlist")} chosen · ${plural(songs, "song")}`;
+  $("#spSave").disabled = !on.length;
+}
+async function openSpotify(file) {
+  spError(""); $("#spHow").hidden = false; $("#spPick").hidden = true; $("#spSave").hidden = true;
+  $("#spOpen").textContent = "Choose the zip…";
+  if (!document.querySelector("#mSpotify.on")) { closeModals(); openModal("#mSpotify"); }
+  if (!file) return;
+  if (file.size > 25 * 1024 * 1024) return spError("That file is too large for a Spotify account data export.");
+  $("#spOpen").disabled = true; $("#spOpen").textContent = "Reading…";
+  try {
+    const d = await api("/api/convert/preview", { name: file.name, data: await fileBase64(file) });
+    $("#spList").innerHTML = d.playlists.map((p, i) =>
+      `<label><input type="checkbox" data-i="${i}" data-songs="${p.songs}" ${p.songs ? "checked" : "disabled"}>` +
+      `<span>${esc(p.name)}</span><span class="n">${plural(p.songs, "song")}${p.skipped ? ` · ${p.skipped} left out` : ""}</span></label>`).join("");
+    $("#spHow").hidden = true; $("#spPick").hidden = false; $("#spSave").hidden = false;
+    $("#spOpen").textContent = "Choose another file…";
+    spCount();
+  } catch (e) { spError(e.message); $("#spOpen").textContent = "Choose the zip…"; }
+  finally { $("#spOpen").disabled = false; }
+}
+$("#pSpotify").onclick = () => openSpotify();
+$("#spOpen").onclick = () => $("#spFile").click();
+$("#spFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) openSpotify(f); };
+$("#spList").addEventListener("change", spCount);
+$("#spAll").onclick = () => { document.querySelectorAll("#spList input:not(:disabled)").forEach(b => b.checked = true); spCount(); };
+$("#spNone").onclick = () => { document.querySelectorAll("#spList input").forEach(b => b.checked = false); spCount(); };
+$("#spSave").onclick = async () => {
+  const indexes = [...document.querySelectorAll("#spList input:checked")].map(b => +b.dataset.i);
+  $("#spSave").disabled = true;
+  try {
+    const r = await api("/api/convert/save", { indexes });
+    setState(r); closeModals();
+    const more = r.written.length > 1 ? ` Opened ${S.list.name}; the others are under Change.` : "";
+    toast(`Created ${plural(r.written.length, "song list")}.${more}`, "ok", null, 8000);
+  } catch (e) { spError(e.message); }
+  finally { $("#spSave").disabled = false; }
+};
 $("#openFileBtn").onclick = () => $("#fileInput").click();
 $("#fileInput").onchange = e => { uploadFile(e.target.files[0]); e.target.value = ""; };
 $("#openFolderBtn").onclick = () => api("/api/open-folder", {}).catch(fail);
@@ -799,14 +877,20 @@ $("#helpBtn").onclick = () => openModal("#mHelp");
 }).catch(() => {})));
 
 // Drag & drop of a song list
-let dragDepth = 0;
+let dragDepth = 0, innerDrag = false;
+const hideDrop = () => { dragDepth = 0; $("#drop").classList.remove("on"); };
+// Dragging a cover picture inside the page is not a file drop (Firefox says it is)
+document.addEventListener("dragstart", () => { innerDrag = true; });
+document.addEventListener("dragend", () => { innerDrag = false; hideDrop(); });
 window.addEventListener("dragenter", e => {
-  if (e.dataTransfer && e.dataTransfer.types.includes("Files")) { dragDepth++; $("#drop").classList.add("on"); }
+  if (!innerDrag && e.dataTransfer && e.dataTransfer.types.includes("Files")) { dragDepth++; $("#drop").classList.add("on"); }
 });
-window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("#drop").classList.remove("on"); } });
+window.addEventListener("dragleave", () => { if (--dragDepth <= 0) hideDrop(); });
 window.addEventListener("dragover", e => e.preventDefault());
+$("#drop").addEventListener("click", hideDrop);
 window.addEventListener("drop", async e => {
-  e.preventDefault(); dragDepth = 0; $("#drop").classList.remove("on");
+  e.preventDefault(); hideDrop();
+  if (innerDrag) { innerDrag = false; return; }
   uploadFile(e.dataTransfer.files[0]);
 });
 
@@ -817,6 +901,7 @@ document.addEventListener("keydown", e => {
   const tag = (e.target.tagName || "").toLowerCase();
   const typing = tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable;
   if (e.key === "Escape") {
+    if ($("#drop").classList.contains("on")) return hideDrop();
     if (document.querySelector(".modal.on")) return closeModals();
     if (typing) return e.target.blur();
     if (S.multi.size) { S.multi.clear(); renderTable(true); renderBulk(); return; }
@@ -825,7 +910,7 @@ document.addEventListener("keydown", e => {
   }
   if (typing || e.altKey || e.ctrlKey || e.metaKey || document.querySelector(".modal.on")) return;
   const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
-  if (digit && S.drawer && S.detail) {
+  if (digit && S.drawer && S.detail && S.detail.key === S.sel) {
     const i = +digit[1] - 1, c = S.detail.alternatives[i];
     if (c) { e.preventDefault(); e.shiftKey ? play(c.video_id) : useCand(i); }
     return;
@@ -843,9 +928,9 @@ document.addEventListener("keydown", e => {
     case "l": $("#logp").open = !$("#logp").open; break;
     case "n": {
       const from = S.view.findIndex(r => r.key === S.sel);
-      const next = S.view.slice(from + 1).find(FILTERS.review) || S.rows.find(FILTERS.review);
+      const next = S.view.slice(from + 1).find(FILTERS.doubtful) || S.rows.find(FILTERS.doubtful);
       if (next) {
-        if (!S.view.includes(next)) { S.filter = "review"; computeView(); renderChips(); }
+        if (!S.view.includes(next)) { S.filter = "doubtful"; computeView(); renderChips(); }
         select(next.key, true);
       } else toast("Nothing to review.");
       break;

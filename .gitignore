@@ -67,3 +67,15 @@ Thumbs.db
 # Claude Code: per-user local settings
 # ---------------------------------------------------------------
 .claude/settings.local.json
+
+# your own song lists, if you keep them in this folder
+/*.txt
+!/requirements.txt
+/*.text
+/*.md
+!/README.md
+/*.markdown
+/*.tsv
+/*.m3u
+/*.m3u8
+/*.xspf

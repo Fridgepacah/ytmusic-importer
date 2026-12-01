@@ -1,6 +1,6 @@
 # YouTube Music Importer
 
-Turn a list of songs into a YouTube Music playlist: a plain `Artist - Title` text or Markdown file, a CSV export from Spotify & co., the Apple Music app's export, or an M3U / XSPF playlist.
+Turn a list of songs into a YouTube Music playlist: a plain `Artist - Title` text or Markdown file, your Spotify data download, a CSV export from Exportify & co., the Apple Music app's export, or an M3U / XSPF playlist.
 
 It searches every song on YouTube Music, scores how well each result matches, adds the confident matches automatically, and lets you review the doubtful ones by hand. You can do all of this from a **web interface that runs on your own computer** or from the **terminal**. Progress is saved as it goes, so you can stop at any time and pick up where you left off.
 
@@ -134,7 +134,7 @@ In the interface, use **Check** and **Sign out** in the account card.
 ### How long it lasts
 
 - **Browser sign-in:** as long as you stay signed in to YouTube in that browser. Nothing to renew.
-- **Pasted headers:** as long as the browser session you copied them from stays signed in, usually for months. When it expires, an import stops with *"Your YouTube Music sign-in stopped working"*. Nothing is lost: click **Sign in again** (the encrypted file keeps the passphrase you already use, so you don't type it twice), then **Resume**. From the terminal, run `login` again, then the same command as before.
+- **Pasted headers:** as long as the browser session you copied them from stays signed in, usually for months. When it expires, an import stops with *"Your YouTube Music sign-in stopped working"*. Nothing is lost. In the interface, click **Sign in again**, then **Resume**; if you use the encrypted file, the passphrase you already entered is reused, so you don't type it twice. From the terminal, run `login` again, then the same command as before.
 - To revoke a session from anywhere, go to your Google Account → **Security → Your devices** and sign out that browser.
 
 ---
@@ -231,6 +231,25 @@ That covers, without any conversion:
 python ytmusic_import.py all liked_songs.csv --name "Liked songs"
 ```
 
+### From Spotify
+
+Spotify lets you download your own data, including every playlist and your liked songs. The importer turns that download into one song list per playlist:
+
+1. On [spotify.com → Account → Privacy settings](https://www.spotify.com/account/privacy/), under **Download your data**, tick **Account data** and request it. Spotify emails you a link, usually within a few days.
+2. Download the zip (no need to unpack it).
+3. In the interface: **Change → From Spotify…** (or drop the zip onto the window), tick the playlists you want, and click **Create song lists**.
+   From the terminal:
+
+   ```bash
+   python ytmusic_import.py convert my_spotify_data.zip --list         # see what's inside
+   python ytmusic_import.py convert my_spotify_data.zip -o ~/playlists  # asks which ones (Enter = all)
+   python ytmusic_import.py convert my_spotify_data.zip --only "Road trip" --only "Gym"
+   ```
+
+Each playlist becomes a CSV file named after it (`Road trip.csv`), with your saved songs in `Liked songs.csv`. CSV is used because Spotify titles often contain ` - ` ("Bohemian Rhapsody - Remastered 2011"). Podcast episodes are left out. Local files are kept when the export names their artist and title. Converting the same export again doesn't create duplicates.
+
+Only the file you choose is read: nothing is fetched from Spotify, which keeps this within Spotify's terms. The *Extended streaming history* package has no playlists, so make sure you request **Account data**.
+
 ### Playlists (M3U, XSPF)
 
 For M3U, the `#EXTINF` line of each entry is used (`#EXTINF:215,Artist - Title`). Without it, the file name is used: `Artist - Title.mp3` and `01 - Artist - Title.flac` both work. For XSPF, each track's *creator* and *title*.
@@ -251,10 +270,10 @@ It starts a small server on `127.0.0.1` (port 8765, or a free one if that is tak
 - Stop it with **Ctrl+C**. It also exits by itself two minutes after the last tab is closed, but never while a job is running.
 
 **Left column**
-- **Song list:** the list you are working on and how many songs it has. *Open a file…* picks a file from anywhere (or **drop it onto the window**); it is saved next to your current list. *Change* shows the lists in the same folder and the recent ones, or lets you type a path or start a new empty list. *Edit* edits text and Markdown lists in the page.
+- **Song list:** the list you are working on and how many songs it has. *Open a file…* picks a file from anywhere (or **drop it onto the window**); it is saved next to your current list. *Change* shows the lists in the same folder and the recent ones, or lets you type a path, start a new empty list, or create lists from your Spotify data (*From Spotify…*). *Edit* edits text and Markdown lists in the page, and *Open folder* opens the list's folder in your file manager.
 - **YouTube Music account:** who you are signed in as and how, with *Sign in…*, *Unlock…*, *Check* and *Sign out*.
-- **Playlist:** name (the list's file name by default), description and visibility of the new playlist, or the link of an existing one. Once the playlist exists, the song list stays linked to it.
-- **Run:** *Search + add*, or the two steps separately. *Stop* stops cleanly and keeps everything done so far. Options: also add matches marked review, search bad / not-found songs again, and how many searches run in parallel.
+- **Playlist:** name (the list's file name by default), description and visibility of the new playlist, or the link of an existing one. Once the playlist exists, the song list stays linked to it, and *Open playlist ↗* opens it on YouTube Music.
+- **Run:** *Search + add*, or the two steps (*1 · Search*, *2 · Add*) separately. *Stop* stops cleanly and keeps everything done so far. *Export links* writes `links.txt` (see [section 8](#8-files-and-folders)). Options: also add matches marked review, search bad and not-found songs again, and how many searches run in parallel.
 
 **Main area**
 - **Progress bar:** done/total, songs per second and time left.
@@ -265,10 +284,11 @@ It starts a small server on `127.0.0.1` (port 8765, or a free one if that is tak
 **Review panel:** click a song, or click *Review doubtful* to go through all the doubtful ones in turn.
 - Each saved result shows its cover, album, duration and score.
 - **▶** plays it inside the panel. **Use** picks it (→ manual) and moves on to the next song.
-- Search with your own words, or paste any YouTube / YouTube Music link or video ID.
+- Search with your own words (*Search*), or paste any YouTube / YouTube Music link or video ID (*Use link*).
+- **◀** / **▶** at the top go to the previous / next song.
 - **Accept** the current match, **Exclude** it (never add), or **Search again** on the next run.
 
-**Keyboard shortcuts** (press `?` in the page)
+**Keyboard shortcuts:** click **Shortcuts** at the top right, or press `?`.
 
 | Key | Action | Key | Action |
 |---|---|---|---|
@@ -324,6 +344,7 @@ python ytmusic_import.py all jazz.md
 | `all` | Create the playlist, then `search`, then `add`. |
 | `links` | Write `links.txt` in the list's progress folder (every found song except excluded ones). |
 | `status` | Summary: sign-in, playlist, counts per verdict, how many are added. |
+| `convert` | Turn a Spotify data export into song lists (see [section 4](#from-spotify)). |
 
 ### Options
 
@@ -340,6 +361,7 @@ python ytmusic_import.py all jazz.md
 | `--browser name`, `--profile`, `--account n` | `login` | Use a browser's sign-in (see [section 2](#recommended-use-your-browsers-sign-in)). |
 | `--paste`, `--from-file file`, `--delete-file`, `--store` | `login` | Paste or import request headers (see [section 2](#alternative-paste-the-request-headers)). |
 | `--port port`, `--no-browser` | `gui` | Port of the local server, and whether to open the browser. |
+| `-o, --out folder`, `--only name`, `--list` | `convert` | Where to write the lists, which playlists, or only show them. |
 
 If your sign-in is in the encrypted file, commands that talk to YouTube Music ask for the passphrase first.
 
@@ -482,6 +504,7 @@ ytmi/browsers.py         reading the YouTube cookies from a browser (via yt-dlp)
 ytmi/importer.py         parallel search with rate limiting, playlist creation, adding
 ytmi/matching.py         text normalization and scoring
 ytmi/project.py          state.json / results.csv (batched saves, change notifications)
+ytmi/convert.py          Spotify data export → song lists
 ytmi/songs.py            reading song lists (text, Markdown, CSV/TSV, M3U, XSPF), atomic writes
 ytmi/constants.py        thresholds, delays, file names, verdicts, junk words
 ytmi/server.py           local web server: JSON API + live updates (Server-Sent Events)

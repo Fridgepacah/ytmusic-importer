@@ -441,6 +441,54 @@ def ask_playlist_details(default_name: str = "") -> tuple[str, str]:
     return name, description
 
 
+def cmd_convert(args) -> int:
+    from .convert import ExportError, read_export, write_lists
+    try:
+        playlists = read_export(args.export)
+    except (OSError, ExportError) as e:
+        print(f"Error: {e}")
+        return 1
+    print(f"Playlists in {args.export.name}:")
+    for i, pl in enumerate(playlists, 1):
+        extra = f", {pl.skipped} podcasts or unreadable entries left out" if pl.skipped else ""
+        print(f"  {i:>3}) {pl.name} ({len(pl.tracks)} songs{extra})")
+    if args.list:
+        return 0
+
+    if args.only:
+        wanted = {n.strip().lower() for n in args.only}
+        chosen = [pl for pl in playlists if pl.name.lower() in wanted]
+        missing = wanted - {pl.name.lower() for pl in chosen}
+        if missing:
+            print(f"Error: no playlist named {', '.join(sorted(missing))}.")
+            return 1
+    elif len(playlists) > 1 and sys.stdin.isatty():
+        answer = input("Which ones? Numbers like 1,3,5-8, or Enter for all: ").strip()
+        chosen = playlists if not answer else []
+        try:
+            for part in filter(None, (p.strip() for p in answer.split(","))):
+                lo, _, hi = part.partition("-")
+                for n in range(int(lo), int(hi or lo) + 1):
+                    chosen.append(playlists[n - 1])
+        except (ValueError, IndexError):
+            print("Error: use numbers from the list, like 1,3,5-8.")
+            return 1
+    else:
+        chosen = playlists
+
+    try:
+        written = write_lists(chosen, args.out)
+    except OSError as e:
+        print(f"Error writing the lists: {e}")
+        return 1
+    print(f"\nWrote {len(written)} song lists:")
+    for path in written:
+        print(f"  {path}")
+    if written:
+        print(f"\nNext: python ytmusic_import.py \"{written[0]}\"")
+    return 0
+
+
 def resolve_list(arg: Path | None) -> tuple[Path | None, str]:
     """The song list to use: the given file, or the only list in the given/current folder."""
     target = Path(arg).expanduser() if arg else Path(".")
@@ -503,6 +551,18 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("links", parents=[project], help="write a file with the YouTube Music links")
     sub.add_parser("status", parents=[project], help="summary of the import")
 
+    conv = sub.add_parser("convert", help="turn a Spotify data export into song lists",
+                          description="Reads the 'Account data' zip from Spotify's 'Download your data' "
+                                      "(or a Playlist/YourLibrary .json from it) and writes one song "
+                                      "list per playlist.")
+    conv.add_argument("export", type=Path, help="the .zip Spotify sent you, a folder unpacked from it, "
+                                                "or one of its .json files")
+    conv.add_argument("--out", "-o", type=Path, default=Path("."), metavar="folder",
+                      help="where to write the lists (default: current folder)")
+    conv.add_argument("--only", action="append", default=[], metavar="name",
+                      help="only this playlist (repeat for several; default: ask, or all)")
+    conv.add_argument("--list", action="store_true", help="only show the playlists, write nothing")
+
     login = sub.add_parser("login", help="sign in to YouTube Music")
     login.add_argument("--browser", choices=sorted(BROWSERS), metavar="name",
                        help="use the sign-in of this browser: " + ", ".join(sorted(BROWSERS)))
@@ -526,7 +586,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 REQUIRED = ("ytmusicapi", "keyring", "cryptography", "yt_dlp")
 COMMANDS = {"gui", "search", "review", "add", "all", "links", "status", "login", "logout",
-            "account"}
+            "account", "convert"}
 
 
 def missing_packages() -> list[str]:
@@ -554,6 +614,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_logout(args)
     if command == "account":
         return cmd_account(args)
+    if command == "convert":
+        return cmd_convert(args)
 
     list_arg: Path | None = getattr(args, "list", None)
 
@@ -643,8 +705,11 @@ def main(argv: list[str] | None = None) -> int:
         print("Interrupted. Progress is saved: run the same command again to continue.")
         return 130
     except (CredentialError, AuthError) as e:
+        project.save()
         print()
-        print(f"Sign-in error: {e}")
+        print(f"Your YouTube Music sign-in stopped working: {e}")
+        print("Progress is saved. Sign in again (python ytmusic_import.py login), "
+              "then run the same command to continue.")
         return 1
     except RuntimeError as e:
         print()

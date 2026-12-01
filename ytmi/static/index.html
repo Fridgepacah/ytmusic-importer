@@ -30,7 +30,7 @@
         <button class="btn sm" id="editListBtn">Edit</button>
         <button class="btn sm" id="openFolderBtn">Open folder</button>
       </div>
-      <input type="file" id="fileInput" accept=".txt,.text,.md,.markdown,.csv,.tsv,.m3u,.m3u8,.xspf" hidden>
+      <input type="file" id="fileInput" accept=".txt,.text,.md,.markdown,.csv,.tsv,.m3u,.m3u8,.xspf,.zip,.json" hidden>
     </section>
 
     <section class="card">
@@ -161,7 +161,7 @@
     <datalist id="dlPath"></datalist>
     <p class="faint small">Accepted: text and Markdown lists, CSV/TSV, M3U/M3U8 and XSPF playlists. You can also drop a file onto the window.</p>
   </div>
-  <div class="mf"><button class="btn" id="pNew">New empty list…</button><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="pSave">Open</button></div>
+  <div class="mf"><button class="btn" id="pNew">New empty list…</button><button class="btn" id="pSpotify">From Spotify…</button><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="pSave">Open</button></div>
 </div></div>
 
 <!-- Song list -->
@@ -172,6 +172,29 @@
     <textarea id="lText" rows="18" spellcheck="false" placeholder="Queen - Bohemian Rhapsody&#10;Daft Punk - Get Lucky"></textarea>
   </div>
   <div class="mf"><span class="muted small" id="lCount"></span><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="lSave">Save</button></div>
+</div></div>
+
+<!-- Spotify export -->
+<div class="modal" id="mSpotify"><div class="box">
+  <div class="mh"><h2>Song lists from Spotify</h2><button class="btn sm ghost" data-close>✕</button></div>
+  <div class="mb">
+    <div id="spHow">
+      <p style="margin-top:0">Spotify lets you download your own data, including every playlist and your liked songs:</p>
+      <ol class="small">
+        <li>Open <a href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener noreferrer">spotify.com → Account → Privacy settings</a>.</li>
+        <li>Under <b>Download your data</b>, tick <b>Account data</b> and request it. Spotify emails you a link, usually within a few days.</li>
+        <li>Download the zip, then choose it here. You don't need to unpack it.</li>
+      </ol>
+      <p class="faint small">Only the file you choose is read; nothing is fetched from Spotify. Each playlist becomes a song list (CSV) next to your current one.</p>
+    </div>
+    <div id="spPick" hidden>
+      <div class="row2" style="margin-bottom:8px"><span class="grow small" id="spCount"></span><button class="btn sm" id="spAll">All</button><button class="btn sm" id="spNone">None</button></div>
+      <div class="sp-list" id="spList"></div>
+    </div>
+    <p class="form-error" id="spErr" role="alert" hidden></p>
+    <input type="file" id="spFile" accept=".zip,.json" hidden>
+  </div>
+  <div class="mf"><button class="btn" id="spOpen">Choose the zip…</button><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="spSave" hidden>Create song lists</button></div>
 </div></div>
 
 <!-- Sign in -->
@@ -244,6 +267,7 @@
       <span><kbd>/</kbd></span><span>filter the table</span>
       <span><kbd>L</kbd></span><span>show / hide the log</span>
       <span><kbd>Esc</kbd></span><span>close</span>
+      <span><kbd>?</kbd></span><span>this list</span>
       <span><kbd>Ctrl</kbd>/<kbd>Shift</kbd>+click</span><span>select several songs</span>
     </div>
   </div>

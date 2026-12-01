@@ -639,6 +639,102 @@ class CliTests(unittest.TestCase):
         self.assertEqual(credentials.stored_in(), "")
 
 
+def spotify_zip(extra=None) -> bytes:
+    """A made-up Spotify "Account data" export."""
+    import io
+    import zipfile
+    p1 = {"playlists": [
+        {"name": "Road trip", "lastModifiedDate": "2024-05-01", "items": [
+            {"track": {"trackName": "Bohemian Rhapsody - Remastered 2011", "artistName": "Queen",
+                       "albumName": "A Night at the Opera", "trackUri": "spotify:track:1"},
+             "episode": None, "localTrack": None, "addedDate": "2024-05-01"},
+            {"track": None, "episode": {"episodeName": "A podcast", "showName": "Show"}, "localTrack": None},
+            {"track": None, "episode": None, "localTrack": {"uri": "spotify:local:Massive+Attack:Mezzanine:Teardrop:330"}},
+        ]},
+        {"name": "AC/DC: best?", "items": [{"track": {"trackName": "Thunderstruck", "artistName": "AC/DC"}}]},
+        {"name": "Empty", "items": []},
+    ]}
+    p2 = {"playlists": [{"name": "Gym", "items": [{"track": {"trackName": "Song 2", "artistName": "Blur"}}]}]}
+    lib = {"tracks": [{"artist": "Daft Punk", "album": "RAM", "track": "Get Lucky", "uri": "spotify:track:2"}],
+           "albums": [], "shows": []}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Spotify Account Data/Playlist1.json", json.dumps(p1))
+        z.writestr("Spotify Account Data/Playlist2.json", json.dumps(p2))
+        z.writestr("Spotify Account Data/YourLibrary.json", json.dumps(lib))
+        z.writestr("Spotify Account Data/Userdata.json", json.dumps({"email": "x"}))
+        z.writestr("../Playlist9.json", json.dumps({"playlists": []}))
+        for name, data in (extra or {}).items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+class ConvertTests(unittest.TestCase):
+
+    def test_read_zip(self):
+        from ytmi import convert
+        lists = convert.read_export_bytes(spotify_zip(), "my_spotify_data.zip")
+        self.assertEqual([p.name for p in lists], ["Liked songs", "Road trip", "AC/DC: best?", "Empty", "Gym"])
+        road = lists[1]
+        self.assertEqual(road.tracks, [("Queen", "Bohemian Rhapsody - Remastered 2011", "A Night at the Opera"),
+                                       ("Massive Attack", "Teardrop", "Mezzanine")])
+        self.assertEqual(road.skipped, 1)            # the podcast episode
+        self.assertEqual(lists[0].tracks, [("Daft Punk", "Get Lucky", "RAM")])
+
+    def test_write_and_read_back(self):
+        from ytmi import convert
+        d = Path(tempfile.mkdtemp())
+        lists = convert.read_export_bytes(spotify_zip(), "x.zip")
+        written = convert.write_lists(lists, d)
+        self.assertEqual(sorted(p.name for p in written),
+                         ["AC DC best.csv", "Gym.csv", "Liked songs.csv", "Road trip.csv"])
+        got = songs.load_songs(d / "Road trip.csv", log=quiet)
+        self.assertEqual([(s["artist"], s["title"]) for s in got],
+                         [("Queen", "Bohemian Rhapsody - Remastered 2011"), ("Massive Attack", "Teardrop")])
+        # Converting again reuses identical files instead of making copies
+        again = convert.write_lists(lists, d)
+        self.assertEqual(sorted(again), sorted(written))
+        self.assertEqual(len(list(d.iterdir())), 4)
+        self.assertFalse((d.parent / "Playlist9.json").exists())
+
+    def test_wrong_files(self):
+        from ytmi import convert
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("Spotify Extended Streaming History/Streaming_History_Audio_2024.json", "[]")
+        with self.assertRaisesRegex(convert.ExportError, "Account data"):
+            convert.read_export_bytes(buf.getvalue(), "my_spotify_data.zip")
+        with self.assertRaises(convert.ExportError):
+            convert.read_export_bytes(b"PK\x03\x04 broken", "x.zip")
+        with self.assertRaises(convert.ExportError):
+            convert.read_export_bytes(b"{}", "Playlist1.json")
+        with self.assertRaises(convert.ExportError):
+            convert.read_export_bytes(b"hello", "notes.txt")
+        self.assertEqual(convert.safe_file_name("CON"), "Playlist CON")
+        self.assertEqual(convert.safe_file_name("..."), "Playlist")
+
+    def test_folder_and_cli(self):
+        import zipfile
+        d = Path(tempfile.mkdtemp())
+        (d / "export.zip").write_bytes(spotify_zip())
+        with zipfile.ZipFile(d / "export.zip") as z:
+            (d / "unpacked").mkdir()
+            (d / "unpacked" / "Playlist2.json").write_bytes(z.read("Spotify Account Data/Playlist2.json"))
+        from ytmi import convert
+        self.assertEqual([p.name for p in convert.read_export(d / "unpacked")], ["Gym"])
+        run = CliTests.run_cli
+        code, out = run(self, "convert", str(d / "export.zip"), "--list")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Road trip (2 songs, 1 podcasts or unreadable entries left out)", out)
+        self.assertFalse(list(d.glob("*.csv")))
+        code, out = run(self, "convert", str(d / "export.zip"), "--only", "gym", "-o", str(d / "lists"))
+        self.assertEqual((code, [p.name for p in (d / "lists").iterdir()]), (0, ["Gym.csv"]), out)
+        code, out = run(self, "convert", str(d / "export.zip"), "--only", "nope")
+        self.assertEqual(code, 1)
+
+
 class BrowserCookieTests(unittest.TestCase):
     """Reads a made-up Firefox profile: never your real browser."""
 
@@ -874,6 +970,23 @@ class ServerTests(unittest.TestCase):
         self.assertEqual((status, st["list"]["default_name"]), (200, "List"))
         status, st, _ = self.req("POST", "/api/list", {"text": "e - f", "new": True})
         self.assertEqual(st["list"]["name"], "songs.txt")
+
+    def test_spotify_export(self):
+        import base64
+        data = base64.b64encode(spotify_zip()).decode()
+        status, r, _ = self.req("POST", "/api/convert/save", {"indexes": [0]})
+        self.assertEqual(status, 400)
+        status, r, _ = self.req("POST", "/api/convert/preview", {"name": "my_spotify_data.zip", "data": data})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(r["playlists"][1], {"name": "Road trip", "songs": 2, "skipped": 1})
+        status, r, _ = self.req("POST", "/api/convert/save", {"indexes": [1, 4]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual([Path(p).name for p in r["written"]], ["Road trip.csv", "Gym.csv"])
+        self.assertEqual((r["list"]["name"], len(r["rows"])), ("Road trip.csv", 2))
+        self.assertTrue((Path(self.tmp.name) / "Gym.csv").exists())
+        bad = base64.b64encode(b"not a zip").decode()
+        status, r, _ = self.req("POST", "/api/convert/preview", {"name": "x.zip", "data": bad})
+        self.assertEqual((status, r["error"]), (400, "bad_export"))
 
     def test_browser_sign_in_and_accounts(self):
         status, st, _ = self.req("POST", "/api/login/browser", {"browser": "nope"})

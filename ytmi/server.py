@@ -60,7 +60,7 @@ STATIC_FILES = {
 COOKIE = "ytmi_session"
 JOB_TITLES = {"search": "Search", "add": "Add", "all": "Search and add"}
 IDLE_SHUTDOWN = 120          # seconds without open pages (and no job) before exiting
-MAX_BODY = 20 * 1024 * 1024
+MAX_BODY = 40 * 1024 * 1024       # a Spotify export zip, base64-encoded
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' https://*.googleusercontent.com https://*.ggpht.com https://i.ytimg.com data:; "
@@ -173,12 +173,14 @@ class Session:
         self._stored: str | None = None       # cache of credentials.stored_in()
         self._passphrase: str | None = None   # memory only: re-signing in reuses it
         self._browsers: list[str] | None = None
+        self._export: list | None = None      # playlists of the last Spotify export opened
 
         self.logs: collections.deque = collections.deque(maxlen=3000)
         self.job: threading.Thread | None = None
         self.stop_event = threading.Event()
         self.job_info: dict = {"running": False}
         self.interactive: Importer | None = None
+        self._ilock = threading.Lock()        # one search/lookup at a time while reviewing
         self.reload()
         if auto_sign_in:
             threading.Thread(target=self._auto_sign_in, daemon=True).start()
@@ -440,6 +442,39 @@ class Session:
             self.input_path = target
             self.reload()
 
+    # ---------------- Spotify export ----------------
+
+    def convert_preview(self, name: str, data: str) -> dict:
+        from .convert import ExportError, read_export_bytes
+        try:
+            raw = base64.b64decode(data, validate=True)
+            self._export = read_export_bytes(raw, Path(name or "export.zip").name)
+        except (binascii.Error, ValueError) as e:
+            msg = str(e) if isinstance(e, ExportError) else "The file could not be read."
+            raise ApiError("bad_export", msg) from e
+        return {"playlists": [pl.summary() for pl in self._export]}
+
+    def convert_save(self, indexes: list) -> dict:
+        from .convert import write_lists
+        if not self._export:
+            raise ApiError("no_export", "Open the Spotify export again.")
+        try:
+            chosen = [self._export[int(i)] for i in indexes]
+        except (TypeError, ValueError, IndexError) as e:
+            raise ApiError("bad_choice", "Unknown playlist.") from e
+        if not chosen:
+            raise ApiError("bad_choice", "Choose at least one playlist.")
+        with self.lock:
+            self._busy_check()
+            folder = self.input_path.parent if self.input_path else Path.cwd()
+            written = write_lists(chosen, folder)
+            if written:
+                self.input_path = written[0].resolve()
+                self.reload()
+                self.persist_settings()
+        self._export = None
+        return {"written": [str(w) for w in written]}
+
     # ---------------- song actions ----------------
 
     def song_detail(self, key: str) -> dict:
@@ -482,23 +517,30 @@ class Session:
         raise ApiError("not_signed_in", "Sign in to YouTube Music first.")
 
     def interactive_importer(self) -> Importer:
-        with self.lock:
-            if self.interactive is None:
-                if not self.project:
-                    raise ApiError("no_project", "Choose a song list first.")
-                imp = Importer(self.project, self.require_auth(), log=quiet_log, interval=0)
-                try:
-                    imp.connect(verify=False)
-                except AuthError as e:
-                    raise ApiError("auth", str(e)) from e
-                self.interactive = imp
-            return self.interactive
+        """
+        The client used while reviewing. Call with self._ilock held: it is
+        shared by all requests, and connecting (a network call) must not hold
+        the session lock that every other request needs.
+        """
+        imp = self.interactive
+        if imp is None:
+            if not self.project:
+                raise ApiError("no_project", "Choose a song list first.")
+            imp = Importer(self.project, self.require_auth(), log=quiet_log, interval=0)
+            try:
+                imp.connect(verify=False)
+                imp.shared = imp.client()
+            except AuthError as e:
+                raise ApiError("auth", str(e)) from e
+            self.interactive = imp
+        return imp
 
     def custom_search(self, key: str, query: str) -> list[dict]:
         if not query:
             raise ApiError("empty", "Type a query.")
         rec = self.record(key)
-        results = self.interactive_importer().search_custom(rec["title"], rec["artist"], query)
+        with self._ilock:
+            results = self.interactive_importer().search_custom(rec["title"], rec["artist"], query)
         # Keep the new results first, without losing the old ones
         self.ensure(key)
         seen = {r["video_id"] for r in results}
@@ -511,7 +553,8 @@ class Session:
         video_id = parse_video_id(link)
         if not video_id:
             raise ApiError("bad_link", "No video ID found in that link.")
-        candidate = self.interactive_importer().lookup_video(video_id)
+        with self._ilock:
+            candidate = self.interactive_importer().lookup_video(video_id)
         self.act("choose", [key], candidate)
         return candidate
 
@@ -1053,6 +1096,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/login":
             s.login(text("headers"), text("passphrase"))
             return s.state()
+        if path == "/api/convert/preview":
+            return s.convert_preview(text("name"), text("data"))
+        if path == "/api/convert/save":
+            written = s.convert_save(body.get("indexes") or [])
+            return {**s.state(), **written}
         if path == "/api/login/browser":
             account = body.get("authuser")
             result = s.login_browser(text("browser"), text("profile"),
