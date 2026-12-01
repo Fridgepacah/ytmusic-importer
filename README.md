@@ -37,6 +37,8 @@ ytmusic-import --version
 
 You then type `ytmusic-import` instead of `python ytmusic_import.py` in every example of this README, from any folder. To update: `pipx upgrade ytmusic-importer`.
 
+That installs the latest code on `main`. To install a tested release instead, add its tag, for example `pipx install git+https://github.com/Fridgepacah/ytmusic-importer.git@v0.2.1`. The [releases page](https://github.com/Fridgepacah/ytmusic-importer/releases) lists them, and [`CHANGELOG.md`](CHANGELOG.md) says what changed in each.
+
 **From a clone** (to read or change the code):
 
 ```bash
@@ -513,6 +515,7 @@ Delete the list's `.ytmusic` folder, or copy the list to a new file name.
 ```
 ytmusic_import.py        entry point when run from a clone (installed: the ytmusic-import command)
 pyproject.toml           package definition (pipx / pip install)
+CHANGELOG.md             what changed in each release
 ytmi/cli.py              command line, terminal review, login/logout/account
 ytmi/credentials.py      the sign-in: browser choice, keychain or encrypted file
 ytmi/browsers.py         reading the YouTube cookies from a browser (via yt-dlp)
