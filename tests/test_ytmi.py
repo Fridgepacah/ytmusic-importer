@@ -221,12 +221,78 @@ class SongsTests(unittest.TestCase):
         self.assertEqual(len(logs), 2)   # line without separator + duplicate
 
     def test_csv(self):
-        text = "﻿Track Name,Artist Name(s),Album\nGet Lucky,Daft Punk,RAM\n,x,\n"
-        got = songs.parse_songs(text, is_csv=True, log=quiet)
+        text = "\ufeffTrack Name,Artist Name(s),Album\nGet Lucky,Daft Punk,RAM\n,x,\n"
+        got = songs.parse_songs(text, "spotify.csv", log=quiet)
         self.assertEqual([(s["artist"], s["title"], s["line"]) for s in got],
                          [("Daft Punk", "Get Lucky", 2)])
         with self.assertRaises(ValueError):
-            songs.parse_songs("foo,bar\n1,2\n", is_csv=True)
+            songs.parse_songs("foo,bar\n1,2\n", "x.csv", log=quiet)
+
+    def pairs(self, text, name):
+        return [(s["artist"], s["title"]) for s in songs.parse_songs(text, name, log=quiet)]
+
+    def test_markdown(self):
+        text = ("# My mix\nSome words - about it, not a song.\n\n- Queen - Bohemian Rhapsody\n"
+                "1. **Daft Punk** - [Get Lucky](https://example.com)\n- [ ] Massive Attack – Teardrop\n\n"
+                "| # | Artist | Title |\n|---|:---|---:|\n| 1 | Blur | Song 2 |\n\n"
+                "| a | b |\n|---|---|\n| x - y | z |\n\n```\nNot - this\n```\n> Nirvana - Lithium\n")
+        self.assertEqual(self.pairs(text, "mix.md"), [
+            ("Queen", "Bohemian Rhapsody"), ("Daft Punk", "Get Lucky"),
+            ("Massive Attack", "Teardrop"), ("Blur", "Song 2"), ("Nirvana", "Lithium")])
+        # Without list items, every line of a Markdown file counts
+        self.assertEqual(self.pairs("# Mix\nQueen - Bohemian Rhapsody\n", "a.md"),
+                         [("Queen", "Bohemian Rhapsody")])
+        # In a .txt file, list markers are fine too
+        self.assertEqual(self.pairs("1) Queen - Bohemian Rhapsody\n", "a.txt"),
+                         [("Queen", "Bohemian Rhapsody")])
+
+    def test_m3u_and_xspf(self):
+        m3u = ('#EXTM3U\n#EXTINF:215,Queen - Bohemian Rhapsody\n/music/a.mp3\n'
+               '#EXTINF:-1 tvg-name="x,y",Blur - Song 2\nhttp://host/y.mp3\n'
+               '/music/03 - Nirvana - Lithium.flac\nC:\\Music\\Daft Punk - Get Lucky.mp3\n')
+        self.assertEqual(self.pairs(m3u, "p.m3u8"), [
+            ("Queen", "Bohemian Rhapsody"), ("Blur", "Song 2"), ("Nirvana", "Lithium"),
+            ("Daft Punk", "Get Lucky")])
+        xspf = ('<?xml version="1.0"?><playlist version="1" xmlns="http://xspf.org/ns/0/"><trackList>'
+                '<track><title>Teardrop</title><creator>Massive Attack</creator></track>'
+                '<track><location>file:///m/Blur%20-%20Song%202.mp3</location></track>'
+                '</trackList></playlist>')
+        self.assertEqual(self.pairs(xspf, "v.xspf"), [("Massive Attack", "Teardrop"), ("Blur", "Song 2")])
+        with self.assertRaises(ValueError):
+            songs.parse_songs('<!DOCTYPE x [<!ENTITY a "b">]><playlist/>', "v.xspf", log=quiet)
+
+    def test_apple_music_export_and_encodings(self):
+        d = Path(tempfile.mkdtemp())
+        # The Music app exports UTF-16 tab-separated text with a .txt extension
+        f = d / "Apple Music.txt"
+        f.write_bytes("Name\tArtist\tAlbum\nTeardrop\tMassive Attack\tMezzanine\n".encode("utf-16"))
+        got = songs.read_song_file(f, log=quiet)
+        self.assertEqual((got.kind, [(s["artist"], s["title"]) for s in got.songs]),
+                         ("table", [("Massive Attack", "Teardrop")]))
+        self.assertFalse(got.editable)
+        g = d / "old.txt"
+        g.write_bytes("Beyoncé - Halo\n".encode("cp1252"))
+        got = songs.read_song_file(g, log=quiet)
+        self.assertEqual((got.songs[0]["artist"], got.encoding, got.editable), ("Beyoncé", "cp1252", False))
+        h = d / "semi.csv"
+        h.write_text("Song;Performer\nHalo;Beyoncé\n", encoding="utf-8")
+        self.assertEqual(songs.load_songs(h, log=quiet)[0]["title"], "Halo")
+
+    def test_finding_lists(self):
+        d = Path(tempfile.mkdtemp())
+        self.assertEqual(songs.pick_song_file(d), (None, []))
+        (d / "README.md").write_text("x")
+        (d / "requirements.txt").write_text("x")
+        (d / "rock.md").write_text("a - b")
+        self.assertEqual(songs.pick_song_file(d)[0].name, "rock.md")
+        (d / "jazz.txt").write_text("a - b")
+        self.assertEqual(songs.pick_song_file(d)[0], None)
+        (d / "list.txt").write_text("a - b")
+        self.assertEqual(songs.pick_song_file(d)[0].name, "list.txt")
+        self.assertEqual(songs.project_dir(d / "rock.md").name, "rock.md.ytmusic")
+        self.assertEqual(songs.unique_path(d / "rock.md").name, "rock (2).md")
+        self.assertEqual(songs.pretty_name("summer_hits.txt"), "Summer hits")
+        self.assertEqual(songs.pretty_name("My Mix.m3u8"), "My Mix")
 
     def test_lowercase_verdicts_and_labels(self):
         for v in C.VERDICT_ORDER:
@@ -497,16 +563,17 @@ class CliTests(unittest.TestCase):
         self.assertIn("Test User", out)
 
         (self.dir / "list.txt").write_text("queen - bohemian\nnothing - x\n")
-        code, out = self.run_cli("all", "-d", str(self.dir), "--name", "P", "-w", "2")
+        code, out = self.run_cli("all", str(self.dir / "list.txt"), "--name", "P", "-w", "2")
         self.assertEqual(code, 0, out)
         self.assertEqual(len(FakeYT.added), 1)
 
         code, out = self.run_cli("logout")
         self.assertEqual(code, 0)
         self.assertEqual(credentials.stored_in(), "")
-        code, out = self.run_cli("search", "-d", str(self.dir))
+        code, out = self.run_cli("search", str(self.dir))
         self.assertEqual(code, 1)
         self.assertIn("Not signed in", out)
+        self.assertTrue((self.dir / "list.txt.ytmusic" / "state.json").exists())
 
     def test_login_rejected_is_not_stored(self):
         use_keychain()
@@ -537,9 +604,101 @@ class CliTests(unittest.TestCase):
         use_no_keychain()
         credentials.save({"cookie": COOKIE}, passphrase="correct horse battery")
         (self.dir / "list.txt").write_text("a - b\n")
-        code, out = self.run_cli("search", "-d", str(self.dir))
+        code, out = self.run_cli("search", str(self.dir / "list.txt"))
         self.assertEqual(code, 1)
         self.assertIn("passphrase", out)
+
+    def test_list_argument(self):
+        (self.dir / "a.md").write_text("- a - b\n")
+        (self.dir / "b.txt").write_text("c - d\n")
+        code, out = self.run_cli("status", str(self.dir))
+        self.assertEqual(code, 1)
+        self.assertIn("Several song lists", out)
+        code, out = self.run_cli("status", str(self.dir / "a.md"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("a.md: 1 songs", out)
+        with mock.patch("ytmi.server.serve", return_value=0) as serve:
+            self.assertEqual(self.run_cli(str(self.dir / "b.txt"))[0], 0)
+        self.assertEqual(serve.call_args.kwargs["list_arg"], self.dir / "b.txt")
+
+    def test_login_with_browser(self):
+        use_keychain()
+        credentials.save({"cookie": COOKIE})          # replaced by the browser choice
+        with mock.patch("ytmi.browsers.read_cookie_header", return_value=COOKIE):
+            code, out = self.run_cli("login", "--browser", "firefox")
+            self.assertEqual(code, 0, out)
+            self.assertIn("Nothing was stored", out)
+            self.assertEqual(credentials.stored_in(), "browser")
+            self.assertFalse(any(v for v in keyring.get_keyring().data.values()))
+            self.assertNotIn("secret", credentials.browser_path().read_text())
+            self.assertEqual(stat.S_IMODE(credentials.browser_path().stat().st_mode), 0o600)
+            self.assertEqual(credentials.load()["cookie"], COOKIE)
+            code, out = self.run_cli("account")
+            self.assertIn("Firefox", out)
+        code, out = self.run_cli("logout")
+        self.assertEqual(credentials.stored_in(), "")
+
+
+class BrowserCookieTests(unittest.TestCase):
+    """Reads a made-up Firefox profile: never your real browser."""
+
+    def make_profile(self, rows):
+        import sqlite3
+        d = Path(tempfile.mkdtemp())
+        db = sqlite3.connect(d / "cookies.sqlite")
+        db.execute("CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT, name TEXT, "
+                   "value TEXT, host TEXT, path TEXT, expiry INTEGER, isSecure INTEGER, isHttpOnly INTEGER)")
+        far = int(time.time()) + 86400
+        db.executemany("INSERT INTO moz_cookies (originAttributes, name, value, host, path, expiry, "
+                       "isSecure, isHttpOnly) VALUES ('', ?, ?, ?, '/', ?, 1, 0)",
+                       [(n, v, h, far) for n, v, h in rows])
+        db.commit()
+        db.close()
+        return d
+
+    def test_reads_only_youtube_cookies(self):
+        from ytmi import browsers
+        d = self.make_profile([("__Secure-3PAPISID", "abc", ".youtube.com"),
+                               ("SID", "sid", ".youtube.com"),
+                               ("bank", "nope", ".bank.example")])
+        header = browsers.read_cookie_header("firefox", str(d))
+        self.assertIn("__Secure-3PAPISID=abc", header)
+        self.assertIn("SID=sid", header)
+        self.assertNotIn("bank", header)
+        h = browsers.headers_from_browser("firefox", str(d), "2")
+        self.assertEqual(h["x-goog-authuser"], "2")
+
+    def test_signed_out_browser(self):
+        from ytmi import browsers
+        d = self.make_profile([("PREF", "x", ".youtube.com")])
+        with self.assertRaisesRegex(credentials.CredentialError, "signed in to YouTube"):
+            browsers.read_cookie_header("firefox", str(d))
+
+
+@mock.patch.object(importer_mod, "YTMusic", FakeYT)
+class RefreshTests(unittest.TestCase):
+
+    def test_run_refreshing(self):
+        imp = Importer(None, {"cookie": COOKIE}, log=lambda *a, **k: None)
+        runs = []
+
+        def steps():
+            runs.append(imp._auth["cookie"])
+            if len(runs) == 1:
+                raise AuthError("expired")
+        imp.run_refreshing(steps, lambda: {"cookie": COOKIE + "; NEW=1"})
+        self.assertEqual(runs, [COOKIE, COOKIE + "; NEW=1"])
+        # Same cookies again: nothing to retry with
+        with self.assertRaises(AuthError):
+            imp.run_refreshing(lambda: (_ for _ in ()).throw(AuthError("x")),
+                               lambda: {"cookie": COOKIE + "; NEW=1"})
+        with self.assertRaises(AuthError):
+            imp.run_refreshing(lambda: (_ for _ in ()).throw(AuthError("x")), None)
+
+    def test_find_accounts_stops_at_repeat(self):
+        accounts = importer_mod.find_accounts({"cookie": COOKIE})
+        self.assertEqual([a["authuser"] for a in accounts], ["0"])
+        self.assertEqual(accounts[0]["name"], "Test User")
 
 
 # ============================================================
@@ -558,7 +717,7 @@ class ServerTests(unittest.TestCase):
         d = Path(self.tmp.name)
         (d / "list.txt").write_text("queen - bohemian\ndaft - lucky\nnothing - x\n")
         hub = server.Hub()
-        self.session = server.Session(hub, workdir=d, auto_sign_in=False)
+        self.session = server.Session(hub, list_path=d / "list.txt", auto_sign_in=False)
         self.httpd, self.access = server.make_server(self.session, hub, 0)
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -689,14 +848,88 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(acct["signed_in"])
 
     def test_list_edit(self):
+        import base64
+        b64 = lambda t, enc="utf-8": base64.b64encode(t.encode(enc)).decode()
         status, st, _ = self.req("POST", "/api/list", {"text": "a - b\nc - d"})
         self.assertEqual(len(st["rows"]), 2)
-        status, st, _ = self.req("POST", "/api/upload", {"name": "x.csv", "text": "title,artist\nT,A\n"})
+        status, st, _ = self.req("POST", "/api/upload", {"name": "x.csv", "data": b64("title,artist\nT,A\n")})
         self.assertEqual(len(st["rows"]), 1)
-        self.assertTrue(st["input_is_csv"])
-        self.assertEqual(self.req("POST", "/api/upload", {"name": "x.exe", "text": ""})[0], 400)
-        self.assertEqual(self.req("POST", "/api/upload", {"name": "../../evil.txt", "text": "a - b"})[0], 200)
+        self.assertEqual((st["list"]["name"], st["list"]["editable"]), ("x.csv", False))
+        self.assertEqual(self.req("POST", "/api/list", {"text": "a - b"})[0], 400)
+        # Uploading a different file with the same name never overwrites it
+        status, st, _ = self.req("POST", "/api/upload", {"name": "x.csv", "data": b64("title,artist\nU,B\n")})
+        self.assertEqual(st["list"]["name"], "x (2).csv")
+        status, st, _ = self.req("POST", "/api/upload",
+                                 {"name": "Apple.txt", "data": b64("Name\tArtist\nT\tA\n", "utf-16")})
+        self.assertEqual((status, len(st["rows"])), (200, 1))
+        self.assertEqual(self.req("POST", "/api/upload", {"name": "x.exe", "data": ""})[0], 400)
+        self.assertEqual(self.req("POST", "/api/upload", {"name": "y.txt", "data": "%%%"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/upload", {"name": "../../evil.txt", "data": b64("a - b")})[0], 200)
         self.assertFalse((Path(self.tmp.name).parent.parent / "evil.txt").exists())
+        # Lists in the folder, choosing one, and a new empty list
+        names = [Path(p).name for p in self.req("GET", "/api/lists")[1]["files"]]
+        self.assertIn("list.txt", names)
+        self.assertNotIn("list.txt.ytmusic", names)
+        status, st, _ = self.req("POST", "/api/config", {"input": str(Path(self.tmp.name) / "list.txt")})
+        self.assertEqual((status, st["list"]["default_name"]), (200, "List"))
+        status, st, _ = self.req("POST", "/api/list", {"text": "e - f", "new": True})
+        self.assertEqual(st["list"]["name"], "songs.txt")
+
+    def test_browser_sign_in_and_accounts(self):
+        status, st, _ = self.req("POST", "/api/login/browser", {"browser": "nope"})
+        self.assertEqual(status, 400)
+        two = [{"authuser": "0", "name": "A", "handle": "@a"}, {"authuser": "1", "name": "B", "handle": "@b"}]
+        with mock.patch("ytmi.browsers.read_cookie_header", return_value=COOKIE), \
+                mock.patch.object(self.server, "find_accounts", return_value=two):
+            status, r, _ = self.req("POST", "/api/login/browser", {"browser": "firefox"})
+            self.assertEqual((status, [a["name"] for a in r["choose"]]), (200, ["A", "B"]))
+            self.assertEqual(credentials.stored_in(), "")
+            status, st, _ = self.req("POST", "/api/login/browser", {"browser": "firefox", "authuser": "1"})
+            self.assertEqual(status, 200, st)
+        self.assertEqual(st["account"]["stored"], "browser")
+        self.assertEqual(credentials.browser_choice()["authuser"], "1")
+        self.assertNotIn("secret", json.dumps(st))
+        with mock.patch("ytmi.browsers.read_cookie_header",
+                        side_effect=credentials.CredentialError("not signed in")):
+            status, r, _ = self.req("POST", "/api/login/browser", {"browser": "chrome"})
+        self.assertEqual((status, r["error"]), (400, "browser"))
+        self.assertEqual(credentials.browser_choice()["browser"], "firefox")
+
+    def test_passphrase_is_reused(self):
+        use_no_keychain()
+        credentials.save({"cookie": COOKIE}, passphrase="correct horse battery")
+        self.session._stored = None
+        self.req("POST", "/api/unlock", {"passphrase": "correct horse battery"})
+        status, st, _ = self.req("GET", "/api/state")
+        self.assertTrue(st["account"]["passphrase_known"])
+        # Signing in again needs no passphrase: the one already used is kept
+        status, st, _ = self.req("POST", "/api/login", {"headers": RAW_HEADERS})
+        self.assertEqual(status, 200, st)
+        self.assertEqual(credentials.load("correct horse battery")["cookie"], COOKIE)
+
+    def test_expired_browser_sign_in_resumes(self):
+        with mock.patch("ytmi.browsers.read_cookie_header", return_value=COOKIE):
+            self.req("POST", "/api/login/browser", {"browser": "firefox", "authuser": "0"})
+        fresh = COOKIE + "; NEW=1"
+        calls = {"n": 0}
+        real_search = FakeYT.search
+
+        def search(yt, *a, **k):
+            # The first sign-in expires during the search
+            if "NEW" not in FakeYT.last_auth["cookie"]:
+                calls["n"] += 1
+                raise Exception("HTTP 401: Unauthorized")
+            return real_search(yt, *a, **k)
+        with mock.patch.object(FakeYT, "search", search), \
+                mock.patch("ytmi.browsers.read_cookie_header", return_value=fresh):
+            self.assertEqual(self.req("POST", "/api/job", {"kind": "search"})[0], 200)
+            for _ in range(100):
+                if not self.session.job_info.get("running"):
+                    break
+                time.sleep(0.05)
+        self.assertEqual(self.session.job_info["result"], "ok", self.session.job_info)
+        self.assertGreater(calls["n"], 0)
+        self.assertEqual(self.session.project.counts()["total"], 3)
 
 
 if __name__ == "__main__":

@@ -1,13 +1,19 @@
 """
-Secure storage of the YouTube Music sign-in.
+The YouTube Music sign-in.
 
 How signing in works
 --------------------
 YouTube Music has no public API for personal playlists, so (like ytmusicapi's
-"browser" method) the importer reuses a signed-in browser session: you copy
-the request headers of one music.youtube.com request once. The important
-part is the `cookie` header, which is equivalent to being signed in to your
-Google account in that browser. It is treated as a password:
+"browser" method) the importer reuses a signed-in browser session. The
+important part is the `cookie` header, which is equivalent to being signed in
+to your Google account in that browser. There are two ways to get it:
+
+1. "Use my browser" (recommended): the cookies are read from the browser's
+   own cookie store each time they are needed (see browsers.py). Only the
+   choice of browser is saved (signin.json); no secret is stored anywhere,
+   and the sign-in never goes stale while the browser stays signed in.
+2. Pasting the request headers of one music.youtube.com request. That copy
+   has to be stored, and it is treated as a password:
 
 * It is stored in the operating system's keychain (Secret Service / KWallet /
   GNOME Keyring on Linux, Keychain on macOS, Credential Manager on Windows):
@@ -15,7 +21,7 @@ Google account in that browser. It is treated as a password:
 * If no keychain is available (e.g. a headless server), it is stored in an
   encrypted file (scrypt + AES-256-GCM) protected by a passphrase you choose,
   readable only by you (0600).
-* It is never written in plain text, never stored inside a project folder,
+* It is never written in plain text, never stored next to your song lists,
   never logged, and never sent to the web page. It only lives in memory while
   the program runs.
 * Only the headers that are actually needed are stored (cookie,
@@ -40,6 +46,7 @@ SERVICE = "ytmusic-import"
 ACCOUNT = "youtube-music"
 CHUNK = 1000            # keychain entries are split: Windows limits secrets to ~2.5 KB
 ENC_FILE = "credentials.enc"
+BROWSER_FILE = "signin.json"      # "use my browser": which browser, no secrets
 MIN_PASSPHRASE = 10
 
 # Headers that are kept (secret or account-selecting) ...
@@ -94,6 +101,10 @@ def private_dir() -> Path:
 
 def enc_path() -> Path:
     return config_dir() / ENC_FILE
+
+
+def browser_path() -> Path:
+    return config_dir() / BROWSER_FILE
 
 
 # ============================================================
@@ -289,11 +300,41 @@ def _file_load(passphrase: str | None) -> dict | None:
 
 
 # ============================================================
+# "Use my browser"
+# ============================================================
+
+def browser_choice() -> dict | None:
+    """{"browser", "profile", "authuser"} when signing in with a browser, else None."""
+    try:
+        data = json.loads(browser_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("browser"):
+        return None
+    return {"browser": str(data["browser"]), "profile": str(data.get("profile") or ""),
+            "authuser": str(data.get("authuser") or "0")}
+
+
+def save_browser(browser: str, profile: str = "", authuser: str = "0") -> str:
+    """Remembers which browser to read the sign-in from; deletes any stored copy."""
+    from .songs import atomic_write_text
+    private_dir()
+    atomic_write_text(browser_path(), json.dumps(
+        {"v": 1, "browser": browser, "profile": profile or "", "authuser": str(authuser or "0")}),
+        mode=0o600)
+    _kc_delete_all()
+    _remove_file()
+    return "browser"
+
+
+# ============================================================
 # Public API
 # ============================================================
 
 def stored_in() -> str:
-    """'keychain', 'file' or '' (not signed in). Does not decrypt anything."""
+    """'browser', 'keychain', 'file' or '' (not signed in). Does not decrypt anything."""
+    if browser_choice():
+        return "browser"
     if keychain_available():
         try:
             if _kc_get(ACCOUNT) is not None:
@@ -318,6 +359,7 @@ def save(headers: dict, store: str = "auto", passphrase: str | None = None) -> s
         _kc_delete_all()
     else:
         raise CredentialError(f"Unknown store: {store}")
+    browser_path().unlink(missing_ok=True)
     return store
 
 
@@ -325,7 +367,12 @@ def load(passphrase: str | None = None) -> dict:
     """
     Returns the full headers to pass to ytmusicapi. Raises Locked if the
     encrypted file needs a passphrase, CredentialError if not signed in.
+    With "use my browser" the cookies are read fresh from the browser.
     """
+    choice = browser_choice()
+    if choice:
+        from .browsers import headers_from_browser
+        return full_headers(headers_from_browser(**choice))
     headers = _kc_load() if keychain_available() else None
     if headers is None:
         headers = _file_load(passphrase)
@@ -360,6 +407,9 @@ def secure_delete(path: Path) -> bool:
 def delete() -> list[str]:
     """Removes the stored credentials everywhere. Returns what was removed."""
     removed = []
+    if browser_path().exists():
+        browser_path().unlink()
+        removed.append("browser")
     if _kc_delete_all():
         removed.append("keychain")
     if _remove_file():
@@ -368,6 +418,10 @@ def delete() -> list[str]:
 
 
 def describe(store: str) -> str:
+    if store == "browser":
+        from .browsers import label
+        choice = browser_choice() or {"browser": "browser"}
+        return f"{label(choice['browser'])} (read from the browser, nothing stored)"
     if store == "keychain":
         name = keychain_name()
         return f"system keychain ({name})" if name else "system keychain"

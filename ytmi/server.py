@@ -21,6 +21,8 @@ Security
 
 from __future__ import annotations
 
+import base64
+import binascii
 import collections
 import http.cookies
 import json
@@ -36,14 +38,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from . import browsers
 from . import constants as C
 from . import credentials
 from .cli import export_links
 from .credentials import CredentialError, Locked
-from .importer import AuthError, Importer, StopRequested
+from .importer import AuthError, Importer, StopRequested, find_accounts
 from .matching import parse_playlist_id, parse_video_id
 from .project import Project, new_record
-from .songs import atomic_write_text, load_songs, quiet_log
+from .songs import (MAX_FILE_SIZE, SONG_FILE_TYPES, SongFile, atomic_write_bytes,
+                    atomic_write_text, find_song_files, is_song_file, pick_song_file,
+                    pretty_name, project_dir, quiet_log, read_song_file, unique_path)
 
 STATIC = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
@@ -150,16 +155,12 @@ def row_of(rec: dict) -> dict:
 
 class Session:
 
-    def __init__(self, hub: Hub, workdir=None, input_path=None, auto_sign_in: bool = True):
+    def __init__(self, hub: Hub, list_path=None, auto_sign_in: bool = True):
         self.hub = hub
         self.lock = threading.RLock()
         self.settings = load_settings()
-        wd = Path(workdir or self.settings.get("workdir") or Path.cwd()).expanduser().resolve()
-        self.workdir = wd
-        # The remembered list only goes with the remembered folder
-        remembered = None if workdir else self.settings.get("input")
-        self.input_path = Path(input_path or remembered
-                               or wd / C.DEFAULT_INPUT).expanduser().resolve()
+        self.input_path: Path | None = self._initial_list(list_path)
+        self.song_file: SongFile | None = None
         self.project: Project | None = None
         self.songs: list[dict] | None = None
         self.song_index: dict[str, dict] = {}
@@ -170,6 +171,8 @@ class Session:
         self.auth: dict | None = None
         self.account: dict = {"name": "", "handle": "", "checked": False, "error": ""}
         self._stored: str | None = None       # cache of credentials.stored_in()
+        self._passphrase: str | None = None   # memory only: re-signing in reuses it
+        self._browsers: list[str] | None = None
 
         self.logs: collections.deque = collections.deque(maxlen=3000)
         self.job: threading.Thread | None = None
@@ -179,6 +182,19 @@ class Session:
         self.reload()
         if auto_sign_in:
             threading.Thread(target=self._auto_sign_in, daemon=True).start()
+
+    def _initial_list(self, given) -> Path | None:
+        """The list given on the command line, else the last one used, else the only one here."""
+        if given:
+            path = Path(given).expanduser().resolve()
+            if path.is_dir():
+                return pick_song_file(path)[0]
+            return path
+        remembered = self.settings.get("input")
+        if remembered and Path(remembered).is_file():
+            return Path(remembered)
+        found = pick_song_file(Path.cwd())[0]
+        return found.resolve() if found else None
 
     # ---------------- helpers ----------------
 
@@ -200,10 +216,12 @@ class Session:
             pass
 
     def persist_settings(self) -> None:
-        recent = [str(self.workdir)] + [p for p in self.settings.get("recent", [])
-                                        if p != str(self.workdir)]
-        self.settings.update(workdir=str(self.workdir), input=str(self.input_path),
-                             recent=recent[:10])
+        if self.input_path is None:
+            return
+        current = str(self.input_path)
+        recent = [current] + [p for p in self.settings.get("recent", []) if p != current]
+        self.settings.update(input=current, recent=recent[:10])
+        self.settings.pop("workdir", None)
         save_settings(self.settings)
 
     def _busy_check(self) -> None:
@@ -219,21 +237,22 @@ class Session:
                 self.project.listeners.clear()
             self.load_error = ""
             self.load_warnings = []
-            warn = (lambda msg, level="info": self.load_warnings.append(msg))
-            try:
-                self.workdir.mkdir(parents=True, exist_ok=True)
-                self.project = Project(self.workdir)
-                self.project.listeners.append(self._on_change)
-            except Exception as e:
-                self.project = None
-                self.load_error = f"Cannot read the state in {self.workdir}: {e}"
-
+            self.project = None
             self.songs = None
-            if self.input_path.exists():
+            self.song_file = None
+            if self.input_path is not None:
                 try:
-                    self.songs = load_songs(self.input_path, log=warn)
+                    self.project = Project(project_dir(self.input_path))
+                    self.project.listeners.append(self._on_change)
                 except Exception as e:
-                    self.load_error = self.load_error or f"Cannot read {self.input_path.name}: {e}"
+                    self.load_error = f"Cannot read the progress of {self.input_path.name}: {e}"
+                if self.input_path.is_file():
+                    try:
+                        self.song_file = read_song_file(self.input_path, log=quiet_log)
+                        self.songs = self.song_file.songs
+                        self.load_warnings = self.song_file.warnings
+                    except Exception as e:
+                        self.load_error = self.load_error or f"Cannot read {self.input_path.name}: {e}"
             self.song_index = {s["key"]: s for s in self.songs or []}
             self.interactive = None
             self.persist_settings()
@@ -269,7 +288,7 @@ class Session:
 
     def ensure(self, key: str) -> None:
         if not self.project:
-            raise ApiError("no_project", "The project folder is not valid.")
+            raise ApiError("no_project", "Choose a song list first.")
         song = self.song_index.get(key)
         if song is not None:
             self.project.ensure(song)
@@ -289,20 +308,38 @@ class Session:
                 return ""
         return self._stored
 
+    def installed_browsers(self) -> list[str]:
+        if self._browsers is None:
+            self._browsers = browsers.installed() if browsers.available() else []
+        return self._browsers
+
     def account_info(self) -> dict:
         stored = self.stored_in()
         return {
             "stored": stored, "where": credentials.describe(stored),
             "signed_in": self.auth is not None, "locked": stored == "file" and self.auth is None,
             "keychain": credentials.keychain_available(),
+            "passphrase_known": self._passphrase is not None,
+            "browsers": [{"id": b, "label": browsers.label(b)} for b in self.installed_browsers()],
             "min_passphrase": credentials.MIN_PASSPHRASE, **self.account,
+        }
+
+    def list_info(self) -> dict:
+        path = self.input_path
+        if path is None:
+            return {"path": "", "name": "", "folder": str(Path.cwd()), "exists": False,
+                    "editable": True, "type": "", "default_name": "", "progress": ""}
+        f = self.song_file
+        return {
+            "path": str(path), "name": path.name, "folder": str(path.parent),
+            "exists": path.is_file(), "editable": f.editable if f else True,
+            "type": SONG_FILE_TYPES.get(path.suffix.lower(), ""),
+            "default_name": pretty_name(path), "progress": str(project_dir(path)),
         }
 
     def state(self) -> dict:
         return {
-            "paths": {"workdir": str(self.workdir), "input": str(self.input_path)},
-            "input_exists": self.input_path.exists(),
-            "input_is_csv": self.input_path.suffix.lower() == ".csv",
+            "list": self.list_info(),
             "load_error": self.load_error,
             "warnings": self.load_warnings[:200],
             "playlist": self.playlist_info(),
@@ -321,20 +358,29 @@ class Session:
     # ---------------- configuration ----------------
 
     def set_config(self, body: dict) -> None:
-        def path(name, current):
-            value = str(body.get(name) or "").strip()
-            return Path(value).expanduser().resolve() if value else current
-
+        value = str(body.get("input") or "").strip()
+        if not value:
+            raise ApiError("bad_path", "Type the path of a song list.")
+        path = Path(value).expanduser().resolve()
+        if path.is_dir():
+            found, candidates = pick_song_file(path)
+            if found is None:
+                raise ApiError("choose_list", "Several song lists in that folder: pick one."
+                               if candidates else "No song list in that folder.")
+            path = found
+        elif not path.is_file():
+            raise ApiError("bad_path", f"{path} does not exist.")
+        elif not is_song_file(path):
+            raise ApiError("bad_file", "Not a song list (" + ", ".join(SONG_FILE_TYPES) + ").")
         with self.lock:
             self._busy_check()
-            old_wd = self.workdir
-            self.workdir = path("workdir", self.workdir)
-            # When the folder changes, a default list path follows it
-            if self.workdir != old_wd and "input" not in body \
-                    and self.input_path == old_wd / C.DEFAULT_INPUT:
-                self.input_path = self.workdir / C.DEFAULT_INPUT
-            self.input_path = path("input", self.input_path)
+            self.input_path = path
             self.reload()
+
+    def song_lists(self, folder: str) -> dict:
+        base = Path(folder or (self.input_path.parent if self.input_path else Path.cwd()))
+        base = base.expanduser().resolve()
+        return {"folder": str(base), "files": [str(p) for p in find_song_files(base)]}
 
     def set_prefs(self, body: dict) -> None:
         if body.get("privacy") in C.PRIVACY_CHOICES:
@@ -351,30 +397,46 @@ class Session:
     # ---------------- song list ----------------
 
     def get_list(self) -> dict:
+        info = self.list_info()
         text = ""
-        if self.input_path.exists():
+        if self.input_path is not None and self.input_path.is_file() and info["editable"]:
             text = self.input_path.read_text(encoding="utf-8-sig", errors="replace")
-        return {"path": str(self.input_path), "text": text,
-                "csv": self.input_path.suffix.lower() == ".csv"}
+        return {"path": info["path"] or str(Path.cwd() / "songs.txt"), "text": text,
+                "editable": info["editable"], "type": info["type"]}
 
-    def put_list(self, text: str) -> None:
-        if self.input_path.suffix.lower() == ".csv":
-            raise ApiError("csv_readonly", "CSV files cannot be edited here.")
+    def put_list(self, text: str, new: bool = False) -> None:
         with self.lock:
             self._busy_check()
+            if self.input_path is None or new:
+                folder = self.input_path.parent if self.input_path else Path.cwd()
+                self.input_path = unique_path(folder / "songs.txt").resolve()
+                self.song_file = None
+            elif self.song_file is not None and not self.song_file.editable:
+                raise ApiError("read_only", "This kind of file cannot be edited here: "
+                               "change it in the program it comes from, then reload.")
             if text and not text.endswith("\n"):
                 text += "\n"
             atomic_write_text(self.input_path, text)
             self.reload()
 
-    def upload(self, name: str, text: str) -> None:
-        name = Path(name or "list.txt").name
-        if Path(name).suffix.lower() not in (".txt", ".csv"):
-            raise ApiError("bad_file", "Only .txt or .csv files.")
+    def upload(self, name: str, data: str) -> None:
+        """A file dropped on the page or picked with "Open a file": saved next to the current list."""
+        name = Path(name or "songs.txt").name
+        if Path(name).suffix.lower() not in SONG_FILE_TYPES:
+            raise ApiError("bad_file", "Not a song list (" + ", ".join(SONG_FILE_TYPES) + ").")
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError) as e:
+            raise ApiError("bad_file", "The file could not be read.") from e
+        if len(raw) > MAX_FILE_SIZE:
+            raise ApiError("bad_file", "The file is too large for a song list.")
         with self.lock:
             self._busy_check()
-            target = self.workdir / name
-            atomic_write_text(target, text)
+            folder = self.input_path.parent if self.input_path else Path.cwd()
+            target = (folder / name).resolve()
+            if target.exists() and target.read_bytes() != raw:
+                target = unique_path(target)        # never overwrite a different file
+            atomic_write_bytes(target, raw)
             self.input_path = target
             self.reload()
 
@@ -391,7 +453,7 @@ class Session:
 
     def act(self, action: str, keys: list[str], candidate: dict | None = None) -> None:
         if not self.project:
-            raise ApiError("no_project", "The project folder is not valid.")
+            raise ApiError("no_project", "Choose a song list first.")
         for key in keys:
             self.ensure(key)
             if action == "accept":
@@ -423,7 +485,7 @@ class Session:
         with self.lock:
             if self.interactive is None:
                 if not self.project:
-                    raise ApiError("no_project", "The project folder is not valid.")
+                    raise ApiError("no_project", "Choose a song list first.")
                 imp = Importer(self.project, self.require_auth(), log=quiet_log, interval=0)
                 try:
                     imp.connect(verify=False)
@@ -471,9 +533,9 @@ class Session:
             raise ApiError("auth", str(e)) from e
 
     def _auto_sign_in(self) -> None:
-        """At start-up: load the sign-in from the keychain (if any) and check it."""
+        """At start-up: load the sign-in (browser or keychain) and check it."""
         try:
-            if self.stored_in() != "keychain":
+            if self.stored_in() not in ("browser", "keychain"):
                 return
             auth = credentials.load()
         except CredentialError as e:
@@ -497,6 +559,34 @@ class Session:
         self.hub.publish("account", self.account_info())
         return self.account_info()
 
+    def login_browser(self, browser: str, profile: str = "", authuser: str | None = None) -> dict:
+        """
+        Signs in with the browser's own sign-in. If the browser is signed in to
+        several Google accounts and none was chosen, returns them to choose from.
+        """
+        if browser not in browsers.BROWSERS:
+            raise ApiError("bad_browser", "Unknown browser.")
+        with self.lock:
+            self._busy_check()
+            try:
+                base = credentials.full_headers(browsers.headers_from_browser(browser, profile))
+                if authuser is None:
+                    accounts = find_accounts(base)
+                    if len(accounts) > 1:
+                        return {"choose": accounts}
+                    authuser = accounts[0]["authuser"]
+                full = {**base, "x-goog-authuser": str(authuser)}
+            except CredentialError as e:
+                raise ApiError("browser", str(e)) from e
+            except (AuthError, RuntimeError) as e:
+                raise ApiError("auth", str(e)) from e
+            info = self._verify(full, strict=True)
+            credentials.save_browser(browser, profile, str(authuser))
+            self._passphrase = None
+            self._set_auth(full, info)
+            self.log(f"Signed in with {browsers.label(browser)}'s sign-in (nothing stored).", "ok")
+            return {"ok": True}
+
     def login(self, raw: str, passphrase: str = "") -> None:
         with self.lock:
             self._busy_check()
@@ -506,6 +596,7 @@ class Session:
                 raise ApiError("bad_headers", str(e)) from e
             raw = ""
             store = "keychain" if credentials.keychain_available() else "file"
+            passphrase = passphrase or self._passphrase or ""
             if store == "file" and len(passphrase or "") < credentials.MIN_PASSPHRASE:
                 raise ApiError("need_passphrase", "Choose a passphrase of at least "
                                f"{credentials.MIN_PASSPHRASE} characters.")
@@ -515,6 +606,7 @@ class Session:
                 credentials.save(headers, store=store, passphrase=passphrase or None)
             except CredentialError as e:
                 raise ApiError("store", str(e)) from e
+            self._passphrase = passphrase if store == "file" else None
             self._set_auth(full, info)
             self.log(f"Signed in; stored in the {credentials.describe(store)}.", "ok")
 
@@ -525,6 +617,7 @@ class Session:
             raise ApiError("wrong_passphrase", str(e)) from e
         except CredentialError as e:
             raise ApiError("auth", str(e)) from e
+        self._passphrase = passphrase
         self._set_auth(auth)
         self.check_account(quiet=True)
 
@@ -532,6 +625,7 @@ class Session:
         with self.lock:
             self._busy_check()
             removed = credentials.delete()
+            self._passphrase = None
             self._set_auth(None)
             if removed:
                 self.log("Signed out: the stored sign-in was deleted.", "ok")
@@ -546,7 +640,7 @@ class Session:
             self._busy_check()
             self.reload()
             if not self.project:
-                raise ApiError("no_project", self.load_error or "The project folder is not valid.")
+                raise ApiError("no_project", self.load_error or "Choose a song list first.")
             auth = self.require_auth()
             if kind in ("search", "all") and not self.songs:
                 raise ApiError("no_songs", "Choose a valid song list first.")
@@ -597,18 +691,26 @@ class Session:
         self.job_info.update(phase=phase, done=0, total=0)
         self.hub.publish("job", self.job_info)
 
+    def _reload_browser_auth(self) -> dict | None:
+        """Fresh cookies when signed in with a browser (an expired sign-in fixes itself)."""
+        if self.stored_in() != "browser":
+            return None
+        try:
+            fresh = credentials.load()
+        except CredentialError:
+            return None
+        self.auth = fresh
+        self.interactive = None
+        return fresh
+
     def _run_job(self, kind: str, params: dict, auth: dict) -> None:
         project = self.project
         importer = Importer(project, auth, log=self.log, progress=self._progress,
                             stop_event=self.stop_event, workers=params["workers"])
         songs = self.songs
-        result, error = "ok", ""
-        try:
-            info = importer.connect()
-            self.account.update(info, checked=True, error="")
-            self.hub.publish("account", self.account_info())
-            if kind == "all":
-                importer.ensure_playlist(**params["playlist"])
+        result, error, code = "ok", "", ""
+
+        def steps():
             if kind in ("search", "all"):
                 self._phase("search")
                 importer.search(songs, redo=params["redo"])
@@ -616,11 +718,23 @@ class Session:
                 importer.ensure_playlist(**params["playlist"])
                 self._phase("add")
                 importer.add(include_review=params["include_review"], songs=songs)
+
+        try:
+            def connect():
+                info = importer.connect()
+                self.account.update(info, checked=True, error="")
+                self.hub.publish("account", self.account_info())
+                if kind == "all":
+                    importer.ensure_playlist(**params["playlist"])
+            importer.run_refreshing(connect, self._reload_browser_auth)
+            importer.run_refreshing(steps, self._reload_browser_auth)
         except StopRequested:
             result = "stopped"
             self.log("Stopped by the user.", "warn")
         except AuthError as e:
-            result, error = "error", f"Sign-in: {e}"
+            result, error, code = "error", f"Your YouTube Music sign-in stopped working: {e}", "auth"
+            self.account.update(error=str(e))
+            self.hub.publish("account", self.account_info())
             self.log(error, "error")
         except Exception as e:
             result, error = "error", str(e)
@@ -633,7 +747,7 @@ class Session:
         rows = self.rows()
         doubtful = sum(1 for r in rows if r["verdict"] in C.NEEDS_REVIEW and not r["added"])
         self.job_info = {"running": False, "kind": kind, "result": result, "error": error,
-                         "doubtful": doubtful, "finished": time.time()}
+                         "code": code, "doubtful": doubtful, "finished": time.time()}
         self.hub.publish("job", self.job_info)
 
     def stop_job(self) -> None:
@@ -641,11 +755,12 @@ class Session:
 
     def export(self) -> str:
         if not self.project:
-            raise ApiError("no_project", "The project folder is not valid.")
+            raise ApiError("no_project", "Choose a song list first.")
         return str(export_links(self.project, self.songs, log=self.log))
 
     def open_folder(self) -> None:
-        webbrowser.open(self.workdir.as_uri())
+        folder = self.input_path.parent if self.input_path else Path.cwd()
+        webbrowser.open(folder.as_uri())
 
 
 def complete_path(text: str, dirs_only: bool) -> list[str]:
@@ -668,7 +783,7 @@ def complete_path(text: str, dirs_only: bool) -> list[str]:
             is_dir = e.is_dir()
         except OSError:
             continue
-        if dirs_only and not is_dir:
+        if not is_dir and (dirs_only or not is_song_file(Path(e.name))):
             continue
         out.append(os.path.join(base, e.name) + (os.sep if is_dir else ""))
         if len(out) >= 40:
@@ -895,6 +1010,8 @@ class Handler(BaseHTTPRequestHandler):
                 return s.get_list()
             if path == "/api/complete":
                 return {"items": complete_path(q1("path"), q1("dirs") == "1")}
+            if path == "/api/lists":
+                return s.song_lists(q1("folder"))
             raise ApiError("not_found", "Not found.", 404)
 
         body = self.body()
@@ -911,10 +1028,10 @@ class Handler(BaseHTTPRequestHandler):
             s.reload()
             return s.state()
         if path == "/api/list":
-            s.put_list(text("text"))
+            s.put_list(text("text"), new=bool(body.get("new")))
             return s.state()
         if path == "/api/upload":
-            s.upload(text("name"), text("text"))
+            s.upload(text("name"), text("data"))
             return s.state()
         if path == "/api/job":
             return s.start_job(body)
@@ -936,6 +1053,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/login":
             s.login(text("headers"), text("passphrase"))
             return s.state()
+        if path == "/api/login/browser":
+            account = body.get("authuser")
+            result = s.login_browser(text("browser"), text("profile"),
+                                     None if account is None else str(account))
+            return result if "choose" in result else s.state()
         if path == "/api/unlock":
             s.unlock(text("passphrase"))
             return s.account_info()
@@ -985,9 +1107,9 @@ def make_server(session: Session, hub: Hub, port: int) -> tuple[ThreadingHTTPSer
     return httpd, access
 
 
-def serve(workdir=None, input_path=None, port: int = 8765, open_browser: bool = True) -> int:
+def serve(list_arg=None, port: int = 8765, open_browser: bool = True) -> int:
     hub = Hub()
-    session = Session(hub, workdir=workdir, input_path=input_path)
+    session = Session(hub, list_path=list_arg)
     try:
         httpd, access = make_server(session, hub, port)
     except OSError as e:

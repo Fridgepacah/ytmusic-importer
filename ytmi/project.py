@@ -1,4 +1,4 @@
-"""State of one import (state.json + results.csv in the project folder)."""
+"""State of one import (state.json + results.csv in the list's .ytmusic folder)."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def new_record(song: dict) -> dict:
 
 class Project:
     """
-    Everything about one import, stored in state.json in the project folder.
+    Everything about one import, stored in state.json in the list's progress folder.
     results.csv is a human-readable export, rewritten on every save.
 
     While a job runs, saves are batched (save(force=False)): at most one every

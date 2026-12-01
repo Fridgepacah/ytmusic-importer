@@ -25,6 +25,9 @@ youtube_music_links.txt
 !tests/**/*.txt
 gui.json
 projects/
+# progress of each song list (state, results, links)
+*.ytmusic/
+signin.json
 
 # Exports downloaded from streaming services (Spotify "Download your
 # data", Apple Music playlist exports, Google Takeout, ...)

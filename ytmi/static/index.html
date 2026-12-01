@@ -23,15 +23,14 @@
 
   <aside>
     <section class="card">
-      <h3><span class="grow">Project</span><button class="btn sm" id="projBtn">Change</button></h3>
-      <div class="kv">
-        <span class="dot" id="dotList"></span><span><span id="listName" class="path"></span> <span class="muted small" id="listCount"></span></span>
-        <span class="dot ok"></span><span class="path muted small" id="wdPath"></span>
-      </div>
+      <h3><span class="grow">Song list</span><button class="btn sm" id="projBtn">Change</button></h3>
+      <div class="acct"><span class="dot" id="dotList"></span><div class="grow" style="min-width:0"><div class="who path" id="listName"></div><div class="muted small" id="listCount"></div></div></div>
       <div class="row2" style="margin-top:10px">
-        <button class="btn sm" id="editListBtn">Edit list</button>
+        <button class="btn sm" id="openFileBtn">Open a file…</button>
+        <button class="btn sm" id="editListBtn">Edit</button>
         <button class="btn sm" id="openFolderBtn">Open folder</button>
       </div>
+      <input type="file" id="fileInput" accept=".txt,.text,.md,.markdown,.csv,.tsv,.m3u,.m3u8,.xspf" hidden>
     </section>
 
     <section class="card">
@@ -51,7 +50,7 @@
         <div style="font-weight:600" id="plName"></div>
         <div class="muted small" id="plDesc"></div>
         <a class="btn sm" id="plOpen" target="_blank" rel="noopener noreferrer" style="margin-top:8px">Open playlist ↗</a>
-        <p class="faint small">This folder is linked to this playlist. Use another project folder for a different playlist.</p>
+        <p class="faint small">This song list is linked to this playlist. Use another song list file for a different playlist.</p>
       </div>
       <div id="plNew">
         <div class="field"><label for="plNameIn">Name</label>
@@ -151,25 +150,25 @@
   </main>
 </div>
 
-<!-- Project -->
+<!-- Choose a song list -->
 <div class="modal" id="mProject"><div class="box">
-  <div class="mh"><h2>Project</h2><button class="btn sm ghost" data-close>✕</button></div>
+  <div class="mh"><h2>Choose a song list</h2><button class="btn sm ghost" data-close>✕</button></div>
   <div class="mb">
-    <p class="muted small" style="margin-top:0">One folder = one playlist. state.json, results.csv and the links file are saved there.</p>
-    <div class="recent" id="recent"></div>
-    <div class="field"><label for="pWd">Project folder</label><input type="text" id="pWd" list="dlPath" autocomplete="off" spellcheck="false"></div>
-    <div class="field"><label for="pIn">Song list (.txt or .csv)</label><input type="text" id="pIn" list="dlPath" autocomplete="off" spellcheck="false"></div>
+    <p class="muted small" style="margin-top:0">Each song list becomes one playlist. Its progress is saved in a folder next to it (<code>name.ytmusic</code>).</p>
+    <div class="field"><label>In this folder</label><div class="picks" id="folderLists"></div></div>
+    <div class="field" id="recentBox"><label>Recently used</label><div class="picks" id="recent"></div></div>
+    <div class="field"><label for="pIn">Or type a path</label><input type="text" id="pIn" list="dlPath" autocomplete="off" spellcheck="false" placeholder="~/Music/summer.txt"></div>
     <datalist id="dlPath"></datalist>
-    <p class="faint small">Tip: you can also drop a .txt or .csv file onto the window.</p>
+    <p class="faint small">Accepted: text and Markdown lists, CSV/TSV, M3U/M3U8 and XSPF playlists. You can also drop a file onto the window.</p>
   </div>
-  <div class="mf"><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="pSave">Open</button></div>
+  <div class="mf"><button class="btn" id="pNew">New empty list…</button><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="pSave">Open</button></div>
 </div></div>
 
 <!-- Song list -->
 <div class="modal" id="mList"><div class="box" style="width:min(820px,100%)">
   <div class="mh"><h2>Song list</h2><span class="muted small" id="lPath"></span><button class="btn sm ghost" data-close>✕</button></div>
   <div class="mb">
-    <p class="muted small" style="margin-top:0">One song per line: <code>Artist - Title</code>. Lines starting with # are comments.</p>
+    <p class="muted small" style="margin-top:0">One song per line: <code>Artist - Title</code>. Lines starting with # are comments; list markers like <code>-</code> or <code>1.</code> are fine.</p>
     <textarea id="lText" rows="18" spellcheck="false" placeholder="Queen - Bohemian Rhapsody&#10;Daft Punk - Get Lucky"></textarea>
   </div>
   <div class="mf"><span class="muted small" id="lCount"></span><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="lSave">Save</button></div>
@@ -179,6 +178,18 @@
 <div class="modal" id="mAuth"><div class="box">
   <div class="mh"><h2>Sign in to YouTube Music</h2><button class="btn sm ghost" data-close>✕</button></div>
   <div class="mb">
+    <div id="bSection">
+      <p style="margin-top:0"><b>Use your browser's sign-in</b> (recommended)</p>
+      <p class="muted small">Be signed in to <a href="https://music.youtube.com" target="_blank" rel="noopener noreferrer">music.youtube.com</a> in that browser with the account that should own the playlists. Nothing is copied or stored: the importer reads the sign-in from the browser each time, so it keeps working as long as you stay signed in there.</p>
+      <div class="picks" id="bList"></div>
+      <div id="bAccounts" hidden>
+        <p class="small" style="margin-bottom:6px">This browser is signed in to several Google accounts. Which one should own the playlists?</p>
+        <div class="picks" id="bAccountList"></div>
+      </div>
+      <p class="form-error" id="bErr" role="alert" hidden></p>
+    </div>
+    <details id="pasteSection">
+      <summary class="small">Or paste the request headers by hand</summary>
     <ol>
       <li>Open <a href="https://music.youtube.com" target="_blank" rel="noopener noreferrer">music.youtube.com</a> in Firefox or Chrome and sign in with the account that should own the playlist.</li>
       <li>Open the developer tools (<kbd>F12</kbd>) → <b>Network</b> tab.</li>
@@ -198,8 +209,10 @@
     </div>
     <p class="form-error" id="aErr" role="alert" hidden></p>
     <p class="faint small" id="aNote"></p>
+    <div class="row2"><button class="btn" id="aPaste">Paste from clipboard</button><span class="grow"></span><button class="btn primary" id="aSave">Sign in</button></div>
+    </details>
   </div>
-  <div class="mf"><button class="btn" id="aPaste">Paste from clipboard</button><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="aSave">Sign in</button></div>
+  <div class="mf"><span class="grow"></span><button class="btn" data-close>Close</button></div>
 </div></div>
 
 <!-- Unlock -->
@@ -237,6 +250,6 @@
 </div></div>
 
 <div class="toasts" id="toasts"></div>
-<div class="drop" id="drop"><div>Drop your song list here (.txt / .csv)</div></div>
+<div class="drop" id="drop"><div>Drop your song list here</div></div>
 </body>
 </html>

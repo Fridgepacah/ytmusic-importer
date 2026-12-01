@@ -81,15 +81,15 @@ const fail = e => {
 const S = {
   rows: [], byKey: new Map(), view: [], filter: "all", q: "",
   sel: null, multi: new Set(), anchor: null,
-  job: { running: false }, playlist: {}, paths: {}, settings: {}, account: {},
+  job: { running: false }, playlist: {}, list: {}, settings: {}, account: {},
   detail: null, drawer: false, playing: null, rate: [], msg: null, queryKey: null,
+  resumeKind: null, namedFor: null,
 };
 
 function setState(st) {
   S.rows = st.rows;
   S.byKey = new Map(S.rows.map((r, i) => [r.key, i]));
-  S.playlist = st.playlist; S.paths = st.paths; S.settings = st.settings; S.account = st.account;
-  S.inputExists = st.input_exists;
+  S.playlist = st.playlist; S.list = st.list || {}; S.settings = st.settings; S.account = st.account;
   S.job = st.job || { running: false };
   if (st.logs) { $("#logbox").textContent = ""; st.logs.forEach(addLog); }
   if (st.load_error) toast(st.load_error, "error");
@@ -113,7 +113,7 @@ function renderAccount() {
   if (a.signed_in) {
     dot = a.error ? "warn" : "ok";
     who = a.name ? `${a.name}${a.handle ? " · " + a.handle : ""}` : (a.checked ? "Signed in" : "Signed in (checking…)");
-    where = a.error ? a.error : `Stored in the ${a.where}`;
+    where = a.error ? a.error : (a.stored === "browser" ? `Using ${a.where}` : `Stored in the ${a.where}`);
   } else if (a.locked) {
     dot = "warn"; who = "Locked"; where = "Enter your passphrase to unlock the sign-in.";
   } else if (a.error) {
@@ -130,13 +130,19 @@ function renderAccount() {
 }
 
 function renderSide() {
-  const p = S.paths;
-  $("#listName").textContent = fileName(p.input);
-  $("#listName").title = p.input || "";
-  $("#listCount").textContent = S.inputExists ? plural(S.rows.length, "song") : "list not found";
-  $("#dotList").className = "dot " + (S.inputExists && S.rows.length ? "ok" : "bad");
-  $("#wdPath").textContent = p.workdir || "";
-  $("#wdPath").title = p.workdir || "";
+  const l = S.list || {};
+  $("#listName").textContent = l.name || "No song list yet";
+  $("#listName").title = l.path || "";
+  $("#listCount").textContent = !l.path ? "Open a file, or paste a list."
+    : !l.exists ? "File not found." : `${plural(S.rows.length, "song")} · ${l.type || "list"}`;
+  $("#dotList").className = "dot " + (l.exists && S.rows.length ? "ok" : "bad");
+  $("#editListBtn").textContent = l.path ? "Edit" : "Paste a list";
+  $("#editListBtn").hidden = !!l.path && !l.editable;
+  // The playlist is named after the file, unless you type something else
+  if (!S.playlist.id && l.path && S.namedFor !== l.path) {
+    S.namedFor = l.path;
+    $("#plNameIn").value = l.default_name || "";
+  }
   renderAccount();
 
   const pl = S.playlist || {};
@@ -149,7 +155,7 @@ function renderSide() {
   } else $("#plPill").hidden = true;
 
   const run = S.job.running;
-  ["#allBtn", "#searchBtn", "#addBtn", "#exportBtn", "#projBtn", "#editListBtn", "#signInBtn", "#signOutBtn"]
+  ["#allBtn", "#searchBtn", "#addBtn", "#exportBtn", "#projBtn", "#editListBtn", "#openFileBtn", "#signInBtn", "#signOutBtn"]
     .forEach(s => $(s).disabled = run);
   $("#stopBtn").hidden = !run;
 }
@@ -243,10 +249,12 @@ resizeObserver.observe(vp);
 function renderEmpty() {
   const el = $("#empty");
   if (S.rows.length === 0) {
-    const s1 = S.inputExists && S.rows.length > 0, s2 = !!(S.account && S.account.signed_in);
+    const s1 = !!(S.list.exists && S.rows.length > 0), s2 = !!(S.account && S.account.signed_in);
+    const list = S.list.exists && !S.rows.length
+      ? `${esc(S.list.name)} has no songs in a format the importer understands yet.` : "Text, Markdown, CSV, M3U or XSPF: or drop a file onto the window.";
     el.innerHTML = `<div class="box"><h2>Let's get started</h2><div class="muted">Three steps and your list becomes a playlist.</div>
       <div class="steps">
-        <div class="step ${s1 ? "done" : ""}"><span class="n">${s1 ? "✓" : 1}</span><span class="grow">Prepare your song list<div class="faint small">You can also drop a .txt or .csv file onto the window.</div></span><button class="btn sm" data-act="list">Paste the list</button></div>
+        <div class="step ${s1 ? "done" : ""}"><span class="n">${s1 ? "✓" : 1}</span><span class="grow">Choose your song list<div class="faint small">${list}</div></span><button class="btn sm" data-act="file">Open a file…</button><button class="btn sm" data-act="list">Paste a list</button></div>
         <div class="step ${s2 ? "done" : ""}"><span class="n">${s2 ? "✓" : 2}</span><span class="grow">Sign in to YouTube Music</span>${s2 ? "" : `<button class="btn sm" data-act="auth">Sign in</button>`}</div>
         <div class="step"><span class="n">3</span><span class="grow">Search, review the doubtful ones, add</span></div>
       </div></div>`;
@@ -308,7 +316,9 @@ $("#bulk").addEventListener("click", async e => {
 $("#bulkClear").onclick = () => { S.multi.clear(); renderTable(true); renderBulk(); };
 $("#empty").addEventListener("click", e => {
   const b = e.target.closest("[data-act]"); if (!b) return;
-  if (b.dataset.act === "list") openList(); else openSignIn();
+  if (b.dataset.act === "list") openList();
+  else if (b.dataset.act === "file") $("#fileInput").click();
+  else openSignIn();
 });
 
 function ensureVisible(key) {
@@ -509,6 +519,12 @@ function onJob(j) {
   renderSide(); renderProgress();
   if (was && !j.running) {
     if (j.result === "stopped") toast("Stopped. Progress is saved: resume any time.", "warn");
+    else if (j.result === "error" && j.code === "auth") {
+      // Sign in again, then offer to carry on where it stopped
+      S.resumeKind = j.kind;
+      toast("YouTube Music no longer accepts your sign-in. Progress is saved.", "error",
+            { label: "Sign in again", fn: openSignIn }, 0);
+    }
     else if (j.result === "error") toast(j.error, "error", null, 0);
     else {
       const msg = j.kind === "search" ? "Search finished." : "Songs added.";
@@ -587,67 +603,140 @@ document.querySelectorAll(".modal").forEach(m => m.addEventListener("click", e =
   if (e.target === m || e.target.closest("[data-close]")) closeModals();
 }));
 
-// Project
-function openProject() {
-  $("#pWd").value = S.paths.workdir || ""; $("#pIn").value = S.paths.input || "";
-  $("#recent").innerHTML = (S.settings.recent || []).filter(p => p !== S.paths.workdir).slice(0, 6)
-    .map(p => `<button class="pill" data-recent="${esc(p)}" title="${esc(p)}">📁 ${esc(p.split(/[\\/]/).filter(Boolean).pop() || p)}</button>`).join("");
+// Choose a song list
+const pick = (path, current) =>
+  `<button class="pill ${path === current ? "on" : ""}" data-path="${esc(path)}" title="${esc(path)}">${esc(fileName(path))}</button>`;
+
+async function openProject() {
+  $("#pIn").value = "";
+  const current = S.list.path || "";
+  const recent = (S.settings.recent || []).filter(p => p !== current).slice(0, 8);
+  $("#recent").innerHTML = recent.map(p => pick(p, current)).join("");
+  $("#recentBox").hidden = !recent.length;
+  $("#folderLists").dataset.empty = "No song lists in this folder.";
+  $("#folderLists").innerHTML = "";
   openModal("#mProject");
+  try {
+    const d = await api("/api/lists?folder=" + encodeURIComponent(S.list.folder || ""));
+    $("#folderLists").innerHTML = d.files.map(p => pick(p, current)).join("");
+    $("#folderLists").title = d.folder;
+  } catch (_) { /* the path field still works */ }
 }
-$("#recent").addEventListener("click", async e => {
-  const b = e.target.closest("[data-recent]"); if (!b) return;
-  try { setState(await api("/api/config", { workdir: b.dataset.recent })); closeModals(); } catch (err) { fail(err); }
-});
+async function useList(path) {
+  try {
+    setState(await api("/api/config", { input: path }));
+    closeModals(); toast(`Loaded ${S.list.name}`, "ok", null, 2000);
+  } catch (e) { fail(e); }
+}
+["#recent", "#folderLists"].forEach(sel => $(sel).addEventListener("click", e => {
+  const b = e.target.closest("[data-path]"); if (b) useList(b.dataset.path);
+}));
 let compTimer;
-["#pWd", "#pIn"].forEach(sel => $(sel).addEventListener("input", e => {
+$("#pIn").addEventListener("input", e => {
   clearTimeout(compTimer);
   compTimer = setTimeout(async () => {
     try {
-      const d = await api(`/api/complete?path=${encodeURIComponent(e.target.value)}&dirs=${sel === "#pWd" ? 1 : 0}`);
+      const d = await api(`/api/complete?path=${encodeURIComponent(e.target.value)}&dirs=0`);
       $("#dlPath").innerHTML = d.items.map(p => `<option value="${esc(p)}">`).join("");
     } catch (_) { /* suggestions are optional */ }
   }, 120);
-}));
-$("#pSave").onclick = async () => {
-  try {
-    setState(await api("/api/config", { workdir: $("#pWd").value, input: $("#pIn").value }));
-    closeModals(); toast(`Loaded ${fileName(S.paths.input)}`, "ok", null, 2000);
-  } catch (e) { fail(e); }
-};
+});
+$("#pIn").addEventListener("keydown", e => { if (e.key === "Enter") $("#pSave").click(); });
+$("#pSave").onclick = () => { if ($("#pIn").value.trim()) useList($("#pIn").value.trim()); };
+$("#pNew").onclick = () => { closeModals(); openList(true); };
 $("#projBtn").onclick = openProject;
+
+// Open a file: the browser hands over its content, the importer saves it next to the current list
+async function uploadFile(f) {
+  if (!f) return;
+  if (f.size > 10 * 1024 * 1024) return toast("That file is too large for a song list.", "error");
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  try { setState(await api("/api/upload", { name: f.name, data: btoa(bin) })); toast(`Loaded ${S.list.name}`, "ok"); }
+  catch (err) { fail(err); }
+}
+$("#openFileBtn").onclick = () => $("#fileInput").click();
+$("#fileInput").onchange = e => { uploadFile(e.target.files[0]); e.target.value = ""; };
 $("#openFolderBtn").onclick = () => api("/api/open-folder", {}).catch(fail);
 
 // Song list
 function countLines(txt) {
   return txt.split(/\r?\n/).filter(l => { l = l.trim(); return l && !l.startsWith("#") && /\s[-–—]\s/.test(l); }).length;
 }
-async function openList() {
+async function openList(fresh) {
   try {
     const d = await api("/api/list");
-    $("#lPath").textContent = d.path;
-    $("#lText").value = d.text; $("#lText").readOnly = d.csv;
-    $("#lSave").disabled = d.csv;
-    $("#lCount").textContent = d.csv ? "This is a CSV file: edit it in a spreadsheet, then reopen the project."
-                                     : plural(countLines(d.text), "valid line");
+    const editable = d.editable || fresh;
+    $("#lPath").textContent = fresh || !S.list.path ? "a new list (songs.txt)" : d.path;
+    $("#lText").value = fresh ? "" : d.text; $("#lText").readOnly = !editable;
+    $("#lSave").disabled = !editable;
+    $("#lSave").dataset.fresh = fresh ? "1" : "";
+    $("#lCount").textContent = !editable ? `This ${d.type || "file"} can't be edited here: change it where it comes from, then open it again.`
+                                         : plural(countLines($("#lText").value), "valid line");
     openModal("#mList");
   } catch (e) { fail(e); }
 }
 $("#lText").addEventListener("input", e => { $("#lCount").textContent = plural(countLines(e.target.value), "valid line"); });
 $("#lSave").onclick = async () => {
-  try { setState(await api("/api/list", { text: $("#lText").value })); closeModals(); toast("List saved.", "ok", null, 2000); }
+  const fresh = !!$("#lSave").dataset.fresh;
+  try {
+    const body = { text: $("#lText").value };
+    if (fresh) body.new = true;
+    setState(await api("/api/list", body)); closeModals(); toast("List saved.", "ok", null, 2000);
+  }
   catch (e) { fail(e); }
 };
-$("#editListBtn").onclick = openList;
+$("#editListBtn").onclick = () => openList(!S.list.path);
 
 // Sign in / unlock / sign out
 function openSignIn() {
-  const needPass = !(S.account && S.account.keychain);
-  $("#aPassBox").hidden = !needPass;
-  $("#aNote").textContent = needPass
-    ? "Only the cookie and account headers are kept, encrypted with your passphrase. Nothing is stored in the project folder."
-    : "Only the cookie and account headers are kept, in your system keychain. Nothing is stored in the project folder or in this page.";
+  const a = S.account || {};
+  const needPass = !a.keychain && !a.passphrase_known;
+  $("#aPassBox").hidden = needPass ? false : true;
+  $("#aNote").textContent = !a.keychain
+    ? (a.passphrase_known ? "It will be saved encrypted with the passphrase you already use."
+                          : "Only the cookie and account headers are kept, encrypted with your passphrase.")
+    : "Only the cookie and account headers are kept, in your system keychain. Nothing is stored in this page.";
+  const found = a.browsers || [];
+  $("#bSection").hidden = !found.length;
+  $("#pasteSection").open = !found.length;
+  $("#bList").innerHTML = found.map(b => `<button class="btn" data-browser="${esc(b.id)}">Use my ${esc(b.label)} sign-in</button>`).join("");
+  $("#bAccounts").hidden = true; $("#bErr").hidden = true;
   openModal("#mAuth");
 }
+function signedIn() {
+  closeModals(); clearErrorToasts();
+  const a = S.account;
+  if (S.resumeKind) {
+    const kind = S.resumeKind; S.resumeKind = null;
+    toast(`Signed in${a.name ? " as " + a.name : ""}.`, "ok", { label: "Resume", fn: () => startJob(kind) }, 15000);
+  } else toast(`Signed in${a.name ? " as " + a.name : ""}.`, "ok");
+}
+async function browserSignIn(browser, authuser) {
+  $("#bErr").hidden = true;
+  const buttons = document.querySelectorAll("#bList button, #bAccountList button");
+  buttons.forEach(b => b.disabled = true);
+  try {
+    const body = { browser };
+    if (authuser !== undefined) body.authuser = authuser;
+    const r = await api("/api/login/browser", body);
+    if (r.choose) {
+      $("#bAccountList").innerHTML = r.choose.map(c =>
+        `<button class="btn" data-browser="${esc(browser)}" data-authuser="${esc(c.authuser)}">${esc(c.name || "Account " + (+c.authuser + 1))}${c.handle ? ` <span class="muted small">${esc(c.handle)}</span>` : ""}</button>`).join("");
+      $("#bAccounts").hidden = false;
+      return;
+    }
+    setState(r);
+    signedIn();
+  } catch (e) {
+    $("#bErr").textContent = e.message || String(e); $("#bErr").hidden = false;
+  } finally { buttons.forEach(b => b.disabled = false); }
+}
+["#bList", "#bAccountList"].forEach(sel => $(sel).addEventListener("click", e => {
+  const b = e.target.closest("[data-browser]"); if (!b) return;
+  browserSignIn(b.dataset.browser, b.dataset.authuser);
+}));
 $("#signInBtn").onclick = openSignIn;
 $("#aShow").onchange = e => $("#aText").classList.toggle("show", e.target.checked);
 $("#aPaste").onclick = async () => {
@@ -666,9 +755,7 @@ $("#aSave").onclick = async () => {
   $("#aSave").disabled = true; $("#aSave").textContent = "Checking with YouTube Music…";
   try {
     setState(await api("/api/login", { headers: $("#aText").value, passphrase: needPass ? pass : "" }));
-    closeModals(); clearErrorToasts();
-    const a = S.account;
-    toast(`Signed in${a.name ? " as " + a.name : ""}.`, "ok");
+    signedIn();
   } catch (e) { showError(e.message || String(e)); }
   finally { $("#aSave").disabled = false; $("#aSave").textContent = "Sign in"; }
 };
@@ -677,7 +764,7 @@ function openUnlock() { openModal("#mUnlock"); }
 $("#unlockBtn").onclick = openUnlock;
 async function unlock() {
   $("#uSave").disabled = true;
-  try { S.account = await api("/api/unlock", { passphrase: $("#uPass").value }); closeModals(); clearErrorToasts(); renderAccount(); toast("Unlocked.", "ok", null, 2000); }
+  try { S.account = await api("/api/unlock", { passphrase: $("#uPass").value }); renderAccount(); signedIn(); }
   catch (e) { $("#uPass").value = ""; fail(e); }
   finally { $("#uSave").disabled = false; }
 }
@@ -694,8 +781,11 @@ $("#checkBtn").onclick = async () => {
   finally { $("#checkBtn").disabled = false; }
 };
 $("#signOutBtn").onclick = async () => {
-  if (!confirm("Delete the stored YouTube Music sign-in from this computer?\n\n" +
-               "To also end the session itself, sign out of YouTube in the browser you copied it from.")) return;
+  const viaBrowser = S.account.stored === "browser";
+  if (!confirm(viaBrowser
+      ? "Stop using your browser's YouTube Music sign-in?\n\nNothing is stored, so nothing else is deleted: you stay signed in in the browser."
+      : "Delete the stored YouTube Music sign-in from this computer?\n\n" +
+        "To also end the session itself, sign out of YouTube in the browser you copied it from.")) return;
   try { S.account = await api("/api/logout", {}); renderAccount(); renderEmpty(); toast("Signed out.", "ok"); }
   catch (e) { fail(e); }
 };
@@ -717,9 +807,7 @@ window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth =
 window.addEventListener("dragover", e => e.preventDefault());
 window.addEventListener("drop", async e => {
   e.preventDefault(); dragDepth = 0; $("#drop").classList.remove("on");
-  const f = e.dataTransfer.files[0]; if (!f) return;
-  try { setState(await api("/api/upload", { name: f.name, text: await f.text() })); toast(`Loaded ${f.name}`, "ok"); }
-  catch (err) { fail(err); }
+  uploadFile(e.dataTransfer.files[0]);
 });
 
 // =====================================================================

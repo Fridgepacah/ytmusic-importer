@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-DEFAULT_INPUT = "list.txt"
+# Each song list keeps its progress in a folder next to it:
+#   rock.txt  ->  rock.txt.ytmusic/{state.json, results.csv, links.txt}
+PROJECT_SUFFIX = ".ytmusic"
 STATE_FILE = "state.json"
 RESULTS_FILE = "results.csv"
-LINKS_FILE = "youtube_music_links.txt"
+LINKS_FILE = "links.txt"
 
 # ---- searching ----
 SEARCH_WORKERS = 3           # searches running in parallel

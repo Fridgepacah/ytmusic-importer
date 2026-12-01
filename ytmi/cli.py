@@ -12,11 +12,13 @@ from . import constants as C
 from . import credentials
 from .constants import (label, ADDABLE, BAD, NEEDS_REVIEW, NOT_FOUND, REVIEW, SKIPPED,
                         VERDICT_ORDER, playlist_url, watch_url)
+from .browsers import BROWSERS
 from .credentials import CredentialError
-from .importer import AuthError, Importer
+from .importer import AuthError, Importer, find_accounts
 from .matching import parse_playlist_id, parse_video_id
 from .project import Project
-from .songs import LogFn, atomic_write_text, load_songs, print_log
+from .songs import (SONG_FILE_TYPES, LogFn, atomic_write_text, pick_song_file, pretty_name,
+                    print_log, project_dir, read_song_file)
 
 # ============================================================
 # Export / reports
@@ -26,8 +28,8 @@ from .songs import LogFn, atomic_write_text, load_songs, print_log
 def export_links(project: Project, songs: list[dict] | None = None,
                  include_all: bool = True, log: LogFn = print_log) -> Path:
     """
-    Writes youtube_music_links.txt: every song found, except the ones excluded
-    by hand (or only the addable ones with include_all=False).
+    Writes links.txt in the list's progress folder: every song found, except
+    the ones excluded by hand (or only the addable ones with include_all=False).
     """
     output = project.workdir / C.LINKS_FILE
     seen: dict[str, None] = {}
@@ -68,14 +70,17 @@ def print_review_list(project: Project, songs: list[dict] | None = None) -> None
               "(or use the web interface).")
 
 
-def print_status(project: Project, songs: list[dict] | None = None) -> None:
+def print_status(project: Project, songs: list[dict] | None = None,
+                 list_path: Path | None = None) -> None:
     c = project.counts(songs)
     pl = project.playlist
     print()
     print("=" * 60)
     print("Status")
     print("=" * 60)
-    print(f"Folder:    {project.workdir.resolve()}")
+    if list_path:
+        print(f"Song list: {list_path.resolve()}")
+    print(f"Progress:  {project.workdir.resolve()}")
     print(f"Playlist:  {pl['name']}  {playlist_url(pl['id'])}" if pl["id"]
           else "Playlist:  not created yet")
     print(f"Songs:     {c['total']}")
@@ -258,7 +263,82 @@ def load_auth() -> dict:
         raise CredentialError("Too many wrong passphrases.") from None
 
 
+def reload_browser_auth() -> dict | None:
+    """Fresh cookies when signed in with a browser (used when a sign-in expires)."""
+    if credentials.stored_in() != "browser":
+        return None
+    try:
+        return credentials.load()
+    except CredentialError:
+        return None
+
+
+def choose(prompt: str, options: list[str]) -> int:
+    """Numbered menu; returns the chosen index."""
+    for i, text in enumerate(options, 1):
+        print(f"  {i}) {text}")
+    while True:
+        answer = input(f"{prompt} [1-{len(options)}]: ").strip()
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return int(answer) - 1
+        print("Type one of the numbers.")
+
+
+def login_with_browser(browser: str, profile: str = "", account: str | None = None) -> int:
+    from .browsers import headers_from_browser, label
+    print(f"Reading your YouTube sign-in from {label(browser)}...")
+    try:
+        base = credentials.full_headers(headers_from_browser(browser, profile))
+        accounts = find_accounts(base)
+    except (CredentialError, AuthError, RuntimeError) as e:
+        print(f"Error: {e}")
+        return 1
+    if account is not None:
+        picked = next((a for a in accounts if a["authuser"] == str(account)), None)
+        if picked is None:
+            print(f"Error: there is no account number {account} in {label(browser)}.")
+            return 1
+    elif len(accounts) == 1 or not sys.stdin.isatty():
+        picked = accounts[0]
+    else:
+        print(f"{label(browser)} is signed in to several Google accounts:")
+        picked = accounts[choose("Which one should own the playlists?",
+                                 [f"{a['name'] or 'account'} {a['handle']}".strip() for a in accounts])]
+    credentials.save_browser(browser, profile, picked["authuser"])
+    who = picked["name"] or "your account"
+    print(f"Signed in as {who}{' (' + picked['handle'] + ')' if picked['handle'] else ''}.")
+    print(f"Nothing was stored: the importer reads the sign-in from {label(browser)} each time,")
+    print(f"so it keeps working as long as you stay signed in to YouTube in {label(browser)}.")
+    return 0
+
+
+def ask_passphrase_for_file() -> str:
+    """Reuses the current passphrase when replacing the encrypted file, else asks for a new one."""
+    if credentials.enc_path().exists() and sys.stdin.isatty():
+        current = getpass.getpass("Current passphrase (Enter to choose a new one): ")
+        if current:
+            try:
+                credentials.load(current)
+                return current
+            except credentials.Locked:
+                print("That is not the current passphrase: choose a new one.")
+    return ask_new_passphrase()
+
+
 def cmd_login(args) -> int:
+    from . import browsers
+    if args.browser:
+        return login_with_browser(args.browser, args.profile or "", args.account)
+    if not args.from_file and not args.paste and sys.stdin.isatty():
+        found = browsers.installed() if browsers.available() else []
+        if found:
+            print("How do you want to sign in to YouTube Music?")
+            options = [f"Use my {browsers.label(b)} sign-in (recommended, nothing is stored)"
+                       for b in found] + ["Paste request headers copied from the browser"]
+            picked = choose("Choose", options)
+            if picked < len(found):
+                return login_with_browser(found[picked], args.profile or "", args.account)
+
     if args.from_file:
         source = Path(args.from_file).expanduser()
         try:
@@ -293,7 +373,7 @@ def cmd_login(args) -> int:
     store = args.store
     if store == "auto":
         store = "keychain" if credentials.keychain_available() else "file"
-    passphrase = ask_new_passphrase() if store == "file" else None
+    passphrase = ask_passphrase_for_file() if store == "file" else None
     try:
         where = credentials.save(headers, store=store, passphrase=passphrase)
     except CredentialError as e:
@@ -319,8 +399,9 @@ def cmd_logout(args) -> int:
     if removed:
         print("Signed out: the stored sign-in was deleted from the "
               + " and ".join(credentials.describe(r) for r in removed) + ".")
-        print("To also invalidate the session itself, sign out of YouTube in the browser "
-              "you copied the headers from.")
+        if "browser" not in removed:
+            print("To also invalidate the session itself, sign out of YouTube in the browser "
+                  "you copied the headers from.")
     else:
         print("Nothing to delete: not signed in.")
     return 0
@@ -328,7 +409,7 @@ def cmd_logout(args) -> int:
 
 def cmd_account(args) -> int:
     where = credentials.stored_in()
-    print(f"Sign-in stored in: {credentials.describe(where)}")
+    print(f"Sign-in:           {credentials.describe(where)}")
     print(f"System keychain:   {'available' if credentials.keychain_available() else 'not available'}")
     if not where:
         print("Run 'python ytmusic_import.py login' to sign in.")
@@ -345,27 +426,43 @@ def cmd_account(args) -> int:
 # Main
 # ============================================================
 
-def ask_playlist_details() -> tuple[str, str]:
+def ask_playlist_details(default_name: str = "") -> tuple[str, str]:
     print()
     print("=" * 60)
     print("Playlist")
     print("=" * 60)
     while True:
-        name = input("Playlist name: ").strip()
+        hint = f" [{default_name}]" if default_name else ""
+        name = input(f"Playlist name{hint}: ").strip() or default_name
         if name:
             break
         print("The playlist name cannot be empty.")
-    description = input("Playlist description: ").strip()
+    description = input("Playlist description (optional): ").strip()
     return name, description
+
+
+def resolve_list(arg: Path | None) -> tuple[Path | None, str]:
+    """The song list to use: the given file, or the only list in the given/current folder."""
+    target = Path(arg).expanduser() if arg else Path(".")
+    if target.is_dir():
+        found, candidates = pick_song_file(target)
+        if found:
+            return found, ""
+        if candidates:
+            names = "\n  ".join(str(c) for c in candidates)
+            return None, f"Several song lists here: say which one, e.g.\n  {names}"
+        kinds = ", ".join(sorted(SONG_FILE_TYPES))
+        return None, f"No song list in {target.resolve()} ({kinds})."
+    if not target.exists():
+        return None, f"{target} not found."
+    return target, ""
 
 
 def build_parser() -> argparse.ArgumentParser:
     project = argparse.ArgumentParser(add_help=False)
-    project.add_argument("--dir", "-d", type=Path, default=None, metavar="folder",
-                         help="project folder for state.json/results.csv (default: current folder). "
-                              "One folder per playlist.")
-    project.add_argument("--input", "-i", type=Path, default=None, metavar="file",
-                         help=f"song list, .txt or .csv (default: {C.DEFAULT_INPUT} in the project folder)")
+    project.add_argument("list", nargs="?", type=Path, default=None,
+                         help="the song list: .txt, .md, .csv, .tsv, .m3u, .m3u8 or .xspf "
+                              "(default: the only song list in the current folder)")
 
     speed = argparse.ArgumentParser(add_help=False)
     speed.add_argument("--workers", "-w", type=int, default=None, metavar="n",
@@ -387,8 +484,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="ytmusic_import.py",
-        description="Import a list of songs ('Artist - Title' or CSV) into a YouTube Music playlist.",
-        epilog="Run without a command to open the web interface. "
+        description="Turn a song list into a YouTube Music playlist.",
+        epilog="Run without a command (or with just a song list) to open the web interface. "
                "'<command> --help' shows the options of a command.")
     sub = parser.add_subparsers(dest="command", metavar="command")
 
@@ -403,10 +500,18 @@ def build_parser() -> argparse.ArgumentParser:
                    help="create the playlist if needed and add the safe, good and manual matches")
     sub.add_parser("all", parents=[project, speed, playlist],
                    help="create the playlist, search, then add")
-    sub.add_parser("links", parents=[project], help=f"write {C.LINKS_FILE}")
+    sub.add_parser("links", parents=[project], help="write a file with the YouTube Music links")
     sub.add_parser("status", parents=[project], help="summary of the import")
 
-    login = sub.add_parser("login", help="sign in to YouTube Music (stored securely)")
+    login = sub.add_parser("login", help="sign in to YouTube Music")
+    login.add_argument("--browser", choices=sorted(BROWSERS), metavar="name",
+                       help="use the sign-in of this browser: " + ", ".join(sorted(BROWSERS)))
+    login.add_argument("--profile", metavar="name_or_path",
+                       help="with --browser: the browser profile (default: the one used last)")
+    login.add_argument("--account", metavar="n",
+                       help="with --browser: which Google account, 0 = first (default: ask)")
+    login.add_argument("--paste", action="store_true",
+                       help="paste request headers copied from the browser's developer tools")
     login.add_argument("--from-file", metavar="file",
                        help="read the headers (or a ytmusicapi browser.json) from a file")
     login.add_argument("--delete-file", action="store_true",
@@ -419,7 +524,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-REQUIRED = ("ytmusicapi", "keyring", "cryptography")
+REQUIRED = ("ytmusicapi", "keyring", "cryptography", "yt_dlp")
+COMMANDS = {"gui", "search", "review", "add", "all", "links", "status", "login", "logout",
+            "account"}
 
 
 def missing_packages() -> list[str]:
@@ -428,6 +535,10 @@ def missing_packages() -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # "ytmusic_import.py mylist.md" opens the interface with that list
+    if argv and argv[0] not in COMMANDS and not argv[0].startswith("-"):
+        argv.insert(0, "gui")
     args = build_parser().parse_args(argv)
     missing = missing_packages()
     if missing:
@@ -444,13 +555,11 @@ def main(argv: list[str] | None = None) -> int:
     if command == "account":
         return cmd_account(args)
 
-    workdir: Path | None = getattr(args, "dir", None)
-    input_arg: Path | None = getattr(args, "input", None)
+    list_arg: Path | None = getattr(args, "list", None)
 
     if command == "gui":
         from .server import serve
-        return serve(workdir=workdir, input_path=input_arg,
-                     port=getattr(args, "port", 8765),
+        return serve(list_arg=list_arg, port=getattr(args, "port", 8765),
                      open_browser=not getattr(args, "no_browser", False))
 
     if getattr(args, "delay", None) is not None:
@@ -458,34 +567,27 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "workers", None) is not None:
         C.SEARCH_WORKERS = max(1, min(8, args.workers))
 
-    workdir = workdir or Path(".")
-    input_path = input_arg or workdir / C.DEFAULT_INPUT
-    workdir.mkdir(parents=True, exist_ok=True)
-
+    input_path, problem = resolve_list(list_arg)
+    if input_path is None:
+        print(f"Error: {problem}")
+        return 1
     try:
-        project = Project(workdir)
+        project = Project(project_dir(input_path))
     except (OSError, ValueError) as e:
-        print(f"ERROR reading the state: {e}")
+        print(f"Error reading the progress of {input_path.name}: {e}")
         return 1
-
-    songs = None
-    needs_input = command in ("search", "all")
-    if needs_input and not input_path.exists():
-        print(f"Error: {input_path} not found")
+    try:
+        songs = read_song_file(input_path).songs
+    except (OSError, ValueError) as e:
+        print(f"Error: {e}")
         return 1
-    if input_path.exists():
-        try:
-            songs = load_songs(input_path)
-        except (OSError, ValueError) as e:
-            print(f"Error: {e}")
-            return 1
-        print(f"Valid songs in {input_path.name}: {len(songs)}")
-        if needs_input and not songs:
-            print("No valid songs.")
-            return 1
+    print(f"{input_path.name}: {len(songs)} songs")
+    if command in ("search", "all") and not songs:
+        print("No valid songs in the list.")
+        return 1
 
     if command == "status":
-        print_status(project, songs)
+        print_status(project, songs, input_path)
         return 0
     if command == "links":
         export_links(project, songs)
@@ -498,7 +600,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if command == "review":
             interactive_review(importer, songs)
-            print_status(project, songs)
+            print_status(project, songs, input_path)
             return 0
 
         existing_id = None
@@ -507,24 +609,31 @@ def main(argv: list[str] | None = None) -> int:
             if not existing_id:
                 print(f"Error: not a valid playlist: {args.playlist}")
                 return 1
-        playlist_kwargs = dict(name=getattr(args, "name", None),
+        default_name = pretty_name(input_path)
+        name = getattr(args, "name", None)
+        if name is None and not sys.stdin.isatty():
+            name = default_name            # unattended: name the playlist after the file
+        playlist_kwargs = dict(name=name,
                                description=getattr(args, "description", ""),
                                privacy=getattr(args, "privacy", "private"),
-                               ask=ask_playlist_details, existing_id=existing_id)
+                               ask=lambda: ask_playlist_details(default_name),
+                               existing_id=existing_id)
 
         if command == "all":
             # The playlist is set up before searching, so the questions come
             # first and the rest can run unattended.
             importer.ensure_playlist(**playlist_kwargs)
 
-        if command in ("search", "all"):
-            redo = {v.strip().lower().replace(" ", "_") for v in args.redo.split(",") if v.strip()}
-            importer.search(songs, redo=redo)
-            print_review_list(project, songs)
+        def steps():
+            if command in ("search", "all"):
+                redo = {v.strip().lower().replace(" ", "_") for v in args.redo.split(",") if v.strip()}
+                importer.search(songs, redo=redo)
+                print_review_list(project, songs)
+            if command in ("add", "all"):
+                importer.ensure_playlist(**playlist_kwargs)
+                importer.add(include_review=args.include_review, songs=songs)
 
-        if command in ("add", "all"):
-            importer.ensure_playlist(**playlist_kwargs)
-            importer.add(include_review=args.include_review, songs=songs)
+        importer.run_refreshing(steps, reload_browser_auth)
 
     except KeyboardInterrupt:
         if importer:

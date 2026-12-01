@@ -115,6 +115,7 @@ class Importer:
         self.workers = max(1, workers or C.SEARCH_WORKERS)
         self._halt = threading.Event()      # fatal error in another thread
         self._local = threading.local()
+        self._auth_gen = 0                  # bumped by set_auth(): threads rebuild their client
         self.limiter = RateLimiter(C.REQUEST_INTERVAL if interval is None else interval, self.sleep)
         self.account: dict = {}
 
@@ -153,9 +154,35 @@ class Importer:
     def client(self):
         """One YTMusic client per thread (a requests.Session is not thread-safe)."""
         yt = getattr(self._local, "yt", None)
-        if yt is None:
+        if yt is None or getattr(self._local, "gen", -1) != self._auth_gen:
             yt = self._local.yt = self._new_client()
+            self._local.gen = self._auth_gen
         return yt
+
+    def set_auth(self, auth: dict) -> None:
+        """Switches to a fresh sign-in (e.g. cookies read again from the browser)."""
+        self._auth = dict(auth)
+        self._auth_gen += 1
+        self._halt.clear()
+
+    def run_refreshing(self, steps: Callable[[], None],
+                       reload_auth: Callable[[], dict | None] | None = None) -> None:
+        """
+        Runs steps(). If YouTube Music rejects the sign-in and reload_auth gives
+        a different one (the browser has refreshed its cookies), switches to it
+        and runs steps() again: finished work is saved, so it simply resumes.
+        """
+        try:
+            steps()
+        except AuthError:
+            fresh = reload_auth() if reload_auth else None
+            if not fresh or fresh.get("cookie") == (self._auth or {}).get("cookie"):
+                raise
+            self.log("The sign-in had expired: continuing with the browser's current sign-in.",
+                     level="warn")
+            self.set_auth(fresh)
+            self.connect()
+            steps()
 
     def connect(self, verify: bool = True, strict: bool = False) -> dict:
         """
@@ -164,6 +191,7 @@ class Importer:
         that YouTube Music recognises as an account.
         """
         yt = self._local.yt = self._new_client()
+        self._local.gen = self._auth_gen
         if not verify:
             return {}
         not_recognised = ("YouTube Music did not recognise this sign-in. Copy the headers again "
@@ -397,8 +425,8 @@ class Importer:
         if existing_id:
             if pl["id"] and pl["id"] != existing_id:
                 raise RuntimeError(
-                    f"This folder is already linked to the playlist {pl['name']!r} ({pl['id']}). "
-                    "Use another project folder (--dir) to import into a different playlist.")
+                    f"This song list is already linked to the playlist {pl['name']!r} ({pl['id']}). "
+                    "Use another song list file to import into a different playlist.")
             if not pl["id"]:
                 title = name or "(existing playlist)"
                 try:
@@ -556,3 +584,26 @@ class Importer:
         self.log(f"Failed: {counts['failed']}")
         self.log(f"Playlist: {playlist_url(playlist_id)}")
         return counts
+
+
+def find_accounts(auth: dict, limit: int = 6) -> list[dict]:
+    """
+    The Google accounts a browser session is signed in to (x-goog-authuser
+    0, 1, 2...). Stops at the first index that fails or repeats an account.
+    """
+    accounts: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for index in range(limit):
+        probe = Importer(None, {**auth, "x-goog-authuser": str(index)}, log=lambda *a, **k: None)
+        try:
+            info = probe.connect(verify=True, strict=True)
+        except AuthError:
+            if index == 0:
+                raise
+            break
+        ident = (info.get("name", ""), info.get("handle", ""))
+        if ident in seen:
+            break
+        seen.add(ident)
+        accounts.append({"authuser": str(index), **info})
+    return accounts
