@@ -1,0 +1,66 @@
+# ---------------------------------------------------------------
+# Secrets: never commit a YouTube Music sign-in
+# ---------------------------------------------------------------
+browser.json
+oauth.json
+credentials.enc
+raw_headers.txt
+headers*.txt
+*.headers
+.env
+.env.*
+
+# ---------------------------------------------------------------
+# Personal data created when you use the importer
+# (song lists, project state, results, exported links)
+# ---------------------------------------------------------------
+list.txt
+*.csv
+state.json
+state.txt
+results.csv
+youtube_music_links.txt
+# ...but test fixtures are fine
+!tests/**/*.csv
+!tests/**/*.txt
+gui.json
+projects/
+
+# Exports downloaded from streaming services (Spotify "Download your
+# data", Apple Music playlist exports, Google Takeout, ...)
+my_spotify_data/
+Spotify Account Data/
+Takeout/
+*.zip
+
+# ---------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---------------------------------------------------------------
+# Editors and operating systems
+# ---------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# ---------------------------------------------------------------
+# Claude Code: per-user local settings
+# ---------------------------------------------------------------
+.claude/settings.local.json

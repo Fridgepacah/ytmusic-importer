@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>YouTube Music Importer</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo">
+      <svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true"><rect width="64" height="64" rx="16" fill="#e11d48"/><path d="M26 20v24l18-12z" fill="#fff"/></svg>
+      <span>YouTube Music Importer</span>
+    </div>
+    <span class="spacer"></span>
+    <a class="pill" id="plPill" target="_blank" rel="noopener noreferrer" hidden></a>
+    <button class="pill" id="helpBtn">Shortcuts</button>
+  </header>
+
+  <aside>
+    <section class="card">
+      <h3><span class="grow">Project</span><button class="btn sm" id="projBtn">Change</button></h3>
+      <div class="kv">
+        <span class="dot" id="dotList"></span><span><span id="listName" class="path"></span> <span class="muted small" id="listCount"></span></span>
+        <span class="dot ok"></span><span class="path muted small" id="wdPath"></span>
+      </div>
+      <div class="row2" style="margin-top:10px">
+        <button class="btn sm" id="editListBtn">Edit list</button>
+        <button class="btn sm" id="openFolderBtn">Open folder</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3><span class="grow">YouTube Music account</span></h3>
+      <div class="acct"><span class="dot" id="dotAuth"></span><div class="grow"><div class="who" id="authWho"></div><div class="muted small" id="authWhere"></div></div></div>
+      <div class="row2" style="margin-top:10px">
+        <button class="btn sm" id="signInBtn">Sign in…</button>
+        <button class="btn sm" id="unlockBtn" hidden>Unlock…</button>
+        <button class="btn sm" id="checkBtn" hidden>Check</button>
+        <button class="btn sm danger" id="signOutBtn" hidden>Sign out</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3><span class="grow">Playlist</span></h3>
+      <div id="plLinked" hidden>
+        <div style="font-weight:600" id="plName"></div>
+        <div class="muted small" id="plDesc"></div>
+        <a class="btn sm" id="plOpen" target="_blank" rel="noopener noreferrer" style="margin-top:8px">Open playlist ↗</a>
+        <p class="faint small">This folder is linked to this playlist. Use another project folder for a different playlist.</p>
+      </div>
+      <div id="plNew">
+        <div class="field"><label for="plNameIn">Name</label>
+          <div class="row2"><input type="text" id="plNameIn" autocomplete="off">
+          <select id="plPrivacy" style="width:118px;flex:none"><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></div></div>
+        <div class="field"><label for="plDescIn">Description</label><input type="text" id="plDescIn" autocomplete="off"></div>
+        <div class="field"><label for="plExisting">…or the link of an existing playlist</label><input type="text" id="plExisting" autocomplete="off" placeholder="https://music.youtube.com/playlist?list=…"></div>
+        <p class="faint small" style="margin:0">The playlist is only created when songs are first added.</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3><span class="grow">Run</span></h3>
+      <div class="actions">
+        <button class="btn primary wide" id="allBtn">Search + add</button>
+        <button class="btn" id="searchBtn">1 · Search</button>
+        <button class="btn" id="addBtn">2 · Add</button>
+        <button class="btn danger wide" id="stopBtn" hidden>■ Stop</button>
+      </div>
+      <label class="check"><input type="checkbox" id="optReview"><span>Also add matches marked review (not recommended without checking them)</span></label>
+      <label class="check"><input type="checkbox" id="optRedo"><span>Search bad and not-found songs again</span></label>
+      <div class="field" style="margin:8px 0 0"><label for="optWorkers">Parallel searches</label>
+        <select id="optWorkers"><option value="1">1 (gentlest)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option></select></div>
+      <div class="row2" style="margin-top:10px">
+        <button class="btn sm" id="exportBtn">Export links</button>
+      </div>
+    </section>
+  </aside>
+
+  <main>
+    <div class="offline" id="offline">Lost the connection to the importer — retrying… (if you closed it, start it again)</div>
+    <div class="progress" id="prog">
+      <div class="line"><b id="progPhase"></b><span id="progCount" class="muted"></span><span class="grow"></span><span id="progEta" class="muted small"></span></div>
+      <div class="bar" id="progBar"><i></i></div>
+    </div>
+
+    <div class="toolbar">
+      <div class="chips" id="chips"></div>
+      <div class="search">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="search" id="q" autocomplete="off" placeholder="Filter…  ( / )">
+      </div>
+      <button class="btn" id="reviewBtn">Review doubtful</button>
+    </div>
+    <div class="bulk" id="bulk">
+      <b id="bulkN"></b>
+      <button class="btn sm" data-bulk="accept">Accept</button>
+      <button class="btn sm" data-bulk="reject">Exclude</button>
+      <button class="btn sm" data-bulk="reset">Search again</button>
+      <button class="btn sm ghost" id="bulkClear">Clear selection</button>
+    </div>
+
+    <div class="tbl">
+      <div class="thead cols">
+        <span class="num">Line</span><span>Artist</span><span>Title</span>
+        <span>Status</span><span class="num">Score</span><span>Found on YouTube Music</span><span title="In playlist">✓</span>
+      </div>
+      <div class="vp" id="vp" tabindex="0"><div class="spacer" id="spacer"><div class="rows" id="rows"></div></div></div>
+      <div class="empty" id="empty" hidden></div>
+    </div>
+
+    <details class="logp" id="logp">
+      <summary><span>▸ Log</span><span class="last" id="logLast"></span><kbd>L</kbd></summary>
+      <div class="logbox" id="logbox"></div>
+    </details>
+
+    <section class="drawer" id="drawer" aria-label="Review">
+      <div class="dhead">
+        <div class="top">
+          <span class="grow" id="dPos"></span>
+          <button class="btn sm ghost" id="dPrev" title="Previous (k / ↑)">◀</button>
+          <button class="btn sm ghost" id="dNext" title="Next (j / ↓)">▶</button>
+          <button class="btn sm ghost" id="dClose" title="Close (Esc)">✕</button>
+        </div>
+        <h2 id="dTitle"></h2>
+        <div class="sub" id="dArtist"></div>
+        <div style="margin-top:8px; display:flex; gap:8px; align-items:center; flex-wrap:wrap" id="dStatus"></div>
+      </div>
+      <div class="dbody" id="dBody"></div>
+      <div class="dfoot">
+        <div class="row2">
+          <input type="search" id="dQuery" autocomplete="off" placeholder="Search with your own words">
+          <button class="btn" id="dSearch">Search</button>
+        </div>
+        <div class="row2">
+          <input type="text" id="dLink" autocomplete="off" placeholder="Paste a YouTube / YouTube Music link or a video ID">
+          <button class="btn" id="dLinkBtn">Use link</button>
+        </div>
+        <div class="row2">
+          <button class="btn" id="dAccept">Accept <span class="k">A</span></button>
+          <button class="btn" id="dReject">Exclude <span class="k">X</span></button>
+          <button class="btn" id="dReset">Search again <span class="k">R</span></button>
+        </div>
+        <div class="hint"><span><kbd>1–9</kbd> use</span><span><kbd>⇧1–9</kbd> play</span><span><kbd>j</kbd>/<kbd>k</kbd> next/prev</span><span><kbd>N</kbd> next to review</span><span><kbd>?</kbd> shortcuts</span></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Project -->
+<div class="modal" id="mProject"><div class="box">
+  <div class="mh"><h2>Project</h2><button class="btn sm ghost" data-close>✕</button></div>
+  <div class="mb">
+    <p class="muted small" style="margin-top:0">One folder = one playlist. state.json, results.csv and the links file are saved there.</p>
+    <div class="recent" id="recent"></div>
+    <div class="field"><label for="pWd">Project folder</label><input type="text" id="pWd" list="dlPath" autocomplete="off" spellcheck="false"></div>
+    <div class="field"><label for="pIn">Song list (.txt or .csv)</label><input type="text" id="pIn" list="dlPath" autocomplete="off" spellcheck="false"></div>
+    <datalist id="dlPath"></datalist>
+    <p class="faint small">Tip: you can also drop a .txt or .csv file onto the window.</p>
+  </div>
+  <div class="mf"><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="pSave">Open</button></div>
+</div></div>
+
+<!-- Song list -->
+<div class="modal" id="mList"><div class="box" style="width:min(820px,100%)">
+  <div class="mh"><h2>Song list</h2><span class="muted small" id="lPath"></span><button class="btn sm ghost" data-close>✕</button></div>
+  <div class="mb">
+    <p class="muted small" style="margin-top:0">One song per line: <code>Artist - Title</code>. Lines starting with # are comments.</p>
+    <textarea id="lText" rows="18" spellcheck="false" placeholder="Queen - Bohemian Rhapsody&#10;Daft Punk - Get Lucky"></textarea>
+  </div>
+  <div class="mf"><span class="muted small" id="lCount"></span><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="lSave">Save</button></div>
+</div></div>
+
+<!-- Sign in -->
+<div class="modal" id="mAuth"><div class="box">
+  <div class="mh"><h2>Sign in to YouTube Music</h2><button class="btn sm ghost" data-close>✕</button></div>
+  <div class="mb">
+    <ol>
+      <li>Open <a href="https://music.youtube.com" target="_blank" rel="noopener noreferrer">music.youtube.com</a> in Firefox or Chrome and sign in with the account that should own the playlist.</li>
+      <li>Open the developer tools (<kbd>F12</kbd>) → <b>Network</b> tab.</li>
+      <li>Type <code>browse</code> in the filter box and reload the page (or click <i>Library</i>).</li>
+      <li>Click a <b>POST</b> request named <i>browse?…</i> with status 200 and copy its request headers.<br>
+        <span class="muted small">Firefox: right-click → Copy Value → Copy Request Headers. Chrome/Edge: Headers → Request Headers → select everything from “accept: */*” down, and copy.</span></li>
+      <li>Paste them below and press <b>Sign in</b>.</li>
+    </ol>
+    <textarea id="aText" class="secret" rows="7" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="accept: */*&#10;cookie: …&#10;x-goog-authuser: 0"></textarea>
+    <label class="check small"><input type="checkbox" id="aShow"><span>Show what I pasted</span></label>
+    <div id="aPassBox" hidden>
+      <p class="notice">No system keychain was found, so your sign-in will be saved in an <b>encrypted file</b>. Choose a passphrase: you will need it each time the importer starts.</p>
+      <div class="row2">
+        <input type="password" id="aPass" autocomplete="new-password" placeholder="Passphrase">
+        <input type="password" id="aPass2" autocomplete="new-password" placeholder="Repeat passphrase">
+      </div>
+    </div>
+    <p class="form-error" id="aErr" role="alert" hidden></p>
+    <p class="faint small" id="aNote"></p>
+  </div>
+  <div class="mf"><button class="btn" id="aPaste">Paste from clipboard</button><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="aSave">Sign in</button></div>
+</div></div>
+
+<!-- Unlock -->
+<div class="modal" id="mUnlock"><div class="box" style="width:min(460px,100%)">
+  <div class="mh"><h2>Unlock your sign-in</h2><button class="btn sm ghost" data-close>✕</button></div>
+  <div class="mb">
+    <p class="muted small" style="margin-top:0">Your YouTube Music sign-in is stored in an encrypted file. Enter your passphrase to use it until the importer is closed.</p>
+    <input type="password" id="uPass" autocomplete="current-password" placeholder="Passphrase">
+  </div>
+  <div class="mf"><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="uSave">Unlock</button></div>
+</div></div>
+
+<!-- Shortcuts -->
+<div class="modal" id="mHelp"><div class="box" style="width:min(520px,100%)">
+  <div class="mh"><h2>Keyboard shortcuts</h2><button class="btn sm ghost" data-close>✕</button></div>
+  <div class="mb">
+    <div class="kv" style="grid-template-columns:auto 1fr;gap:8px 16px">
+      <span><kbd>j</kbd> / <kbd>↓</kbd></span><span>next song</span>
+      <span><kbd>k</kbd> / <kbd>↑</kbd></span><span>previous song</span>
+      <span><kbd>Enter</kbd></span><span>open the review panel</span>
+      <span><kbd>1</kbd>–<kbd>9</kbd></span><span>use result N</span>
+      <span><kbd>Shift</kbd>+<kbd>1</kbd>–<kbd>9</kbd></span><span>play result N</span>
+      <span><kbd>P</kbd></span><span>play the current match</span>
+      <span><kbd>A</kbd></span><span>accept the current match</span>
+      <span><kbd>X</kbd></span><span>exclude (never add)</span>
+      <span><kbd>R</kbd></span><span>search again on the next run</span>
+      <span><kbd>N</kbd></span><span>next song that needs review</span>
+      <span><kbd>S</kbd></span><span>search with your own words</span>
+      <span><kbd>/</kbd></span><span>filter the table</span>
+      <span><kbd>L</kbd></span><span>show / hide the log</span>
+      <span><kbd>Esc</kbd></span><span>close</span>
+      <span><kbd>Ctrl</kbd>/<kbd>Shift</kbd>+click</span><span>select several songs</span>
+    </div>
+  </div>
+</div></div>
+
+<div class="toasts" id="toasts"></div>
+<div class="drop" id="drop"><div>Drop your song list here (.txt / .csv)</div></div>
+</body>
+</html>
