@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 (2026-12-01)
+
+- The project moved to [github.com/devpacah/ytmusic-importer](https://github.com/devpacah/ytmusic-importer). Install with `pipx install git+https://github.com/devpacah/ytmusic-importer.git`. The old address still redirects for now.
+- No changes to the program itself.
+
 ## 0.2.1 (2026-12-01)
 
 The first release.
@@ -30,6 +35,6 @@ The first release.
 
 ### Install
 
-- `pipx install git+https://github.com/Fridgepacah/ytmusic-importer.git`, then run `ytmusic-import`.
+- `pipx install git+https://github.com/devpacah/ytmusic-importer.git`, then run `ytmusic-import`.
 - Or clone the repository and `pip install -r requirements.txt`.
 - Tested on Linux, Windows and macOS with Python 3.10 to 3.14.

@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
-authors = [{ name = "Fridgepacah" }]
+authors = [{ name = "devpacah" }]
 keywords = ["youtube-music", "playlist", "spotify", "music", "import"]
 classifiers = [
     "Environment :: Console",
@@ -29,8 +29,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Fridgepacah/ytmusic-importer"
-Issues = "https://github.com/Fridgepacah/ytmusic-importer/issues"
+Homepage = "https://github.com/devpacah/ytmusic-importer"
+Issues = "https://github.com/devpacah/ytmusic-importer/issues"
 
 [project.scripts]
 ytmusic-import = "ytmi.cli:main"

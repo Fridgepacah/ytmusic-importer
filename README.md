@@ -31,18 +31,18 @@ You need **Python 3.10+** and a web browser. There are two ways to install it.
 **As a command (simplest).** With [pipx](https://pipx.pypa.io), which keeps it in its own environment:
 
 ```bash
-pipx install git+https://github.com/Fridgepacah/ytmusic-importer.git
+pipx install git+https://github.com/devpacah/ytmusic-importer.git
 ytmusic-import --version
 ```
 
 You then type `ytmusic-import` instead of `python ytmusic_import.py` in every example of this README, from any folder. To update: `pipx upgrade ytmusic-importer`.
 
-That installs the latest code on `main`. To install a tested release instead, add its tag, for example `pipx install git+https://github.com/Fridgepacah/ytmusic-importer.git@v0.2.1`. The [releases page](https://github.com/Fridgepacah/ytmusic-importer/releases) lists them, and [`CHANGELOG.md`](CHANGELOG.md) says what changed in each.
+That installs the latest code on `main`. To install a tested release instead, add its tag, for example `pipx install git+https://github.com/devpacah/ytmusic-importer.git@v0.2.2`. The [releases page](https://github.com/devpacah/ytmusic-importer/releases) lists them, and [`CHANGELOG.md`](CHANGELOG.md) says what changed in each.
 
 **From a clone** (to read or change the code):
 
 ```bash
-git clone https://github.com/Fridgepacah/ytmusic-importer.git
+git clone https://github.com/devpacah/ytmusic-importer.git
 cd ytmusic-importer
 python -m venv .venv
 source .venv/bin/activate          # fish: source .venv/bin/activate.fish
@@ -545,6 +545,6 @@ GitHub runs the same tests, plus a check that the package installs, on every pus
 
 ## 11. License
 
-Copyright (C) 2026 Fridgepacah
+Copyright (C) 2026 devpacah
 
 This program is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License version 3** as published by the Free Software Foundation, or (at your option) any later version. It is distributed in the hope that it will be useful, but **without any warranty**; see the [`LICENSE`](LICENSE) file for the full text.
